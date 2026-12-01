@@ -1,5 +1,5 @@
 ﻿{
-  "sourceRoots": ["\\\\FS01\\backup\\IT\\Programy\\_SW"],
+  "sourceRoots": ["\\\\FS01\\backup\\IT\\Programy\\_SW", "\\\\FS01\\backup\\IT\\Programy\\BNS\\Install\\BNS5-install"],
   "deployPath": "\\\\FS01\\backup\\IT\\Programy\\_IT\\ProgramInstalace\\v3",
   "backupRoot": "\\\\FS01\\backup\\IT\\Backup\\Uzivatele-profily",
   "dataDirectory": "%ProgramData%\\InstalaceProgramu",

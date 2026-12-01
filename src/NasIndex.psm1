@@ -58,6 +58,7 @@ function Read-IpCatalog {
             TrustCertificates = [bool](Get-IpValue $it 'trustCertificates' $false); Notes = [string](Get-IpValue $it 'notes' '')
             OfficeProduct = [string](Get-IpValue $it 'officeProduct' ''); OfficeChannel = [string](Get-IpValue $it 'officeChannel' 'Current')
             OfficeFull = [bool](Get-IpValue $it 'officeFull' $false); Folder = [string](Get-IpValue $it 'folder' '')
+            Prerequisite = (Get-IpValue $it 'prerequisite'); ShortcutArgs = (Get-IpValue $it 'shortcutArgs')
             Exception = $false
         }
         if ($o.Scope -notin @('machine', 'both')) { $errors.Add("Položka '$id': scope musí být 'machine' nebo 'both'.") }

@@ -36,7 +36,7 @@ Cesty k serverům jsou firemní; jiné prostředí upraví `config/settings.json
 |---|---|---|
 | Aplikace (backend) | `\\FS01\backup\IT\Programy\_IT\ProgramInstalace\v3` | registr `HKLM\SOFTWARE\InstalaceProgramu` `NasPath` (O instalátoru → Změnit adresu na NAS, nebo GPO), jinak `settings.json` `deployPath` + řádek `set "NAS=..."` ve spouštěči |
 | Spouštěč na plochu | `Instalace-programu.cmd` – na plochu stačí jen on | – |
-| Instalátory | `\\FS01\backup\IT\Programy\_SW` | `settings.json` `sourceRoots` |
+| Instalátory | `\\FS01\backup\IT\Programy\_SW`, BNS `\\FS01\backup\IT\Programy\BNS\Install\BNS5-install` | `settings.json` `sourceRoots` |
 | Zálohy uživatelů | `\\FS01\backup\IT\Backup\Uzivatele-profily` (vznikne při první záloze) | `settings.json` `backupRoot`, v okně jde zvolit jiný cíl |
 | Pravidla vyčištění PC | `config\cleanup.json` ve složce aplikace | přímo v souboru (na NAS) |
 | Logy | `C:\ProgramData\InstalaceProgramu\Logs` (bez práv správce `%LOCALAPPDATA%\InstalaceProgramu\Logs`) | `settings.json` `dataDirectory` |
@@ -88,6 +88,13 @@ Tlačítko **Záloha uživatele** v horní liště.
 - Na jednom PC má být jen jedno vydání Office, aplikace na víc vydání upozorní.
 - Office 2016, 2019, 2013 a 2007 už Microsoft nepodporuje.
 - Edice a jazyky: `config/catalog.json` (`officeLanguages`, `officeProduct`, `officeChannel`, `folder`).
+
+## BNS 5
+
+Volitelný program (Firemní aplikace, v žádném balíčku). Vždy `BNS_Setup_*.msi` pro celý počítač; `BNS_User_Setup_*.msi`
+(per user) je vyloučený. Před BNS se doinstaluje VSTO (`vstor_redist.exe` ze stejné složky), když chybí. Po instalaci (i když
+už BNS na PC je) se zástupci BNS na veřejné ploše a v nabídce Start doplní parametr `--api-address=…` podle
+`Nastavení_cesty_BNS.txt` vedle instalátoru (pravidlo `shortcutArgs` v katalogu). Starou variantu *BNS - Per user* odinstalujte ve Vyčistit PC.
 
 ## Vyčištění PC
 
@@ -277,7 +284,7 @@ Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to 
 - **3.3 (2026-12-01)** – okno Vyčištění PC (předinstalovaný Microsoft 365 v různých jazycích a nepotřebné programy,
   upozornění u softwaru výrobce a nezbytných součástí), `-CleanupReport`. AnyDesk už není povinný základ – je jen
   volitelný (IT a správa) a není v žádném balíčku. Sophos: výchozí je nejnovější `SophosSetup.exe`, starší jde vybrat
-  s upozorněním; XDR Sensor (jen detekce, bez ochrany) je vyloučený. Microsoft Office 2007 až 2024 v katalogu a výběr jazyka Office
+  s upozorněním; BNS 5 s automatickým nastavením zástupce; XDR Sensor (jen detekce, bez ochrany) je vyloučený. Microsoft Office 2007 až 2024 v katalogu a výběr jazyka Office
   (CZ, SK, PL, HU, ENG), `-OfficeLanguage`. Kontrola místa před zálohou, úklid starých logů. Opraveno: porovnání
   verzí (10.0 bylo starší než 9.0), chybové kódy instalací pro uživatele, neúplná záloha na českých Windows hlásila
   0 chyb, cesta AnyDesku, ztracené řádky logu, návrat NAS po výpadku, `-Items a,b` přes `-File`, okno zaseknuté

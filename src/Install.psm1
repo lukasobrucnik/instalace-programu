@@ -343,6 +343,70 @@ function Publish-IpShortcut {
     else { Copy-Item -LiteralPath $lnk.FullName -Destination $desk -ErrorAction SilentlyContinue }
 }
 
+function Install-IpPrerequisite {
+    # Součást, bez které se program nenainstaluje (catalog.json prerequisite) – ze stejné složky na NAS, jen s platným podpisem.
+    param([Parameter(Mandatory)] $Item, [Parameter(Mandatory)] $Candidate, [string] $WorkDir, $Settings, $Queue, $State)
+    $p = $Item.Prerequisite; if (-not $p) { return }
+    foreach ($view in 'Registry64', 'Registry32') {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
+        try { $k = $base.OpenSubKey([string]$p.registry); if ($k) { try { if ([string]$k.GetValue('Version', '')) { return } } finally { $k.Dispose() } } } finally { $base.Dispose() }
+    }
+    $srcFile = Join-Path ([IO.Path]::GetDirectoryName($Candidate.Path)) ([string]$p.file)
+    if (-not (Test-Path -LiteralPath $srcFile)) { Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Chybí součást $($p.name) ($srcFile) – instalace může selhat."; return }
+    Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $Item.Id; Status = 'running'; Message = "instaluji součást $($p.name)…" }
+    $loc = Join-Path $WorkDir ([string]$p.file)
+    Copy-Item -LiteralPath $srcFile -Destination $loc -Force -ErrorAction Stop
+    if ((Get-AuthenticodeSignature -LiteralPath $loc).Status -ne 'Valid') { throw "Součást $($p.name) nemá platný podpis – z bezpečnostních důvodů se nespustí." }
+    $r = Start-IpProcess -FilePath $loc -Arguments ([string]$p.args) -Visible $false -Item $Item -Settings $Settings -Queue $Queue -State $State
+    if ($r.TimedOut -or $r.ExitCode -notin @(0, 3010, 1641, 1638)) { Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Součást $($p.name) se nenainstalovala (kód $($r.ExitCode)) – pokračuji." }
+    else { Write-IpLog -Settings $Settings -Queue $Queue -Message "  Součást $($p.name) nainstalována." }
+}
+
+function Get-IpShortcutArgs {
+    # Parametry zástupce podle textového souboru vedle instalátoru; když nejde přečíst nebo neodpovídá vzoru, z katalogu (args, nepovinné).
+    param([Parameter(Mandatory)] $Spec, [string] $Folder)
+    try {
+        $f = if ($Folder -and $Spec.file) { Join-Path $Folder ([string]$Spec.file) } else { '' }
+        if ($f -and (Test-Path -LiteralPath $f)) {
+            $m = [regex]::Match([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8), [string]$Spec.pattern, 'IgnoreCase')
+            if ($m.Success) { return $m.Value }
+        }
+    } catch { }
+    return [string]$Spec.args
+}
+
+function Set-IpShortcutArgs {
+    <#
+    .SYNOPSIS
+        Doplní parametry do zástupců programu na veřejné ploše a v nabídce Start (jen pro celý počítač).
+        Když zástupce na ploše chybí, založí ho. Vrací počet zástupců se správnými parametry.
+    #>
+    param([Parameter(Mandatory)] $Item, [string] $Folder, $Settings, $Queue,
+        [string] $Desktop = [Environment]::GetFolderPath('CommonDesktopDirectory'), [string] $StartMenu = (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'))
+    $sp = $Item.ShortcutArgs; if (-not $sp) { return 0 }
+    $arg = Get-IpShortcutArgs -Spec $sp -Folder $Folder
+    if (-not $arg) { Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Parametry zástupce nejde zjistit ($($sp.file) vedle instalátoru) – doplňte je ručně (Vlastnosti → Cíl)."; return 0 }
+    $sh = New-Object -ComObject WScript.Shell; $n = 0; $onDesk = $false
+    foreach ($d in @($Desktop, $StartMenu)) {
+        foreach ($l in @(Get-ChildItem -LiteralPath $d -Filter *.lnk -File -Recurse:($d -eq $StartMenu) -ErrorAction SilentlyContinue)) {
+            $s = $sh.CreateShortcut($l.FullName)
+            if ([IO.Path]::GetFileName([string]$s.TargetPath) -ne [string]$sp.exe) { continue }
+            if ($s.Arguments -ne $arg) { $s.Arguments = $arg; $s.Save(); Write-IpLog -Settings $Settings -Queue $Queue -Message "  Zástupce upraven: $($l.FullName)  →  $arg" }
+            $n++; if ($d -eq $Desktop) { $onDesk = $true }
+        }
+    }
+    if (-not $onDesk) {
+        $exe = @(@(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ } | ForEach-Object { Join-Path (Join-Path $_ ([string]$sp.folder)) ([string]$sp.exe) } | Where-Object { Test-Path -LiteralPath $_ })[0]
+        if ($exe) {
+            $s = $sh.CreateShortcut((Join-Path $Desktop "$($sp.name).lnk"))
+            $s.TargetPath = $exe; $s.Arguments = $arg; $s.WorkingDirectory = [IO.Path]::GetDirectoryName($exe); $s.Save(); $n++
+            Write-IpLog -Settings $Settings -Queue $Queue -Message "  Zástupce $($sp.name) vytvořen na ploše  →  $arg"
+        }
+    }
+    if (-not $n) { Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Zástupce $($sp.name) nenalezen – parametry $arg doplňte ručně (Vlastnosti → Cíl)." }
+    return $n
+}
+
 #endregion
 
 #region Instalace jedné položky
@@ -444,6 +508,8 @@ function Invoke-IpNasInstall {
         return $w.ExitCode
     }
 
+    if ($it.Prerequisite) { Install-IpPrerequisite -Item $it -Candidate $c -WorkDir $WorkDir -Settings $Settings -Queue $Queue -State $State }
+
     switch ($kind) {
         'font' { Install-IpFont -Path $local -Scope $Entry.Scope -User $Ctx.User; return 0 }
         'zip' {
@@ -527,6 +593,7 @@ function Install-IpEntry {
         $newer = $Entry.Source -eq 'nas' -and $inst.Version -and (Compare-IpVersion $Entry.Version $inst.Version) -gt 0 -and $Entry.Version -notmatch '^\d{4}-\d{2}-\d{2}$'
         if ($sameScope -and -not $newer -and ($Entry.Source -eq 'nas' -or $it.Type -in @('font', 'sophos', 'office'))) {
             Write-IpLog -Settings $Settings -Queue $Queue -Message "  Už nainstalováno ($($inst.Version)) – přeskakuji."
+            if ($it.ShortcutArgs -and $Entry.Candidate) { try { [void](Set-IpShortcutArgs -Item $it -Folder ([IO.Path]::GetDirectoryName($Entry.Candidate.Path)) -Settings $Settings -Queue $Queue) } catch { Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Zástupce nejde upravit: $($_.Exception.Message)" } }
             return New-IpResult -Entry $Entry -Result 'Skipped' -ExitCode 0 -Message ("už nainstalováno $($inst.Version)".Trim()) -Started $started -Source $Entry.Source
         }
     }
@@ -582,6 +649,10 @@ function Install-IpEntry {
             Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message '  Instalátor skončil úspěšně, ale program zatím není v seznamu nainstalovaných.'
         }
         try { Publish-IpShortcut -Item $it -Scope $Entry.Scope -User $Ctx.User } catch { }
+        if ($it.ShortcutArgs -and $Entry.Candidate) {
+            try { if (Set-IpShortcutArgs -Item $it -Folder ([IO.Path]::GetDirectoryName($Entry.Candidate.Path)) -Settings $Settings -Queue $Queue) { $msg += ' · zástupce nastaven' } else { $msg += ' · zástupce nenalezen, doplňte ručně' } }
+            catch { $msg += ' · zástupce nejde upravit'; Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Zástupce nejde upravit: $($_.Exception.Message)" }
+        }
         Write-IpLog -Settings $Settings -Queue $Queue -Level Success -Message "  $msg"
         return New-IpResult -Entry $Entry -Result $res -ExitCode $code -Message $msg -Started $started -Source $source
     }

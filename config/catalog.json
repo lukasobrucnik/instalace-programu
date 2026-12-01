@@ -49,6 +49,8 @@
 
   "excludeFiles": [
     { "path": "*Zap*", "reason": "nástroj pro ODINSTALACI Sophosu – Sophos z počítače odebere", "risk": "err" },
+    { "path": "BNS_User_Setup*", "reason": "BNS jen pro uživatele (per user) – instaluje se vždy varianta pro celý počítač", "risk": "warn" },
+    { "path": "vstor_redist.exe", "reason": "součást pro BNS (VSTO) – nainstaluje se s BNS sama", "risk": "warn" },
     { "path": "SophosInstall/*XDR*", "reason": "Sophos XDR Sensor – jen detekce BEZ ochrany počítače; na firemní PC patří SophosSetup.exe (plná ochrana)", "risk": "err" },
     { "path": "SophosInstall/*server*", "reason": "instalátor Sophos pro servery", "risk": "err" },
     { "path": "*mac*.zip", "reason": "instalátor pro macOS", "risk": "warn" },
@@ -337,6 +339,15 @@
       "match": "^comarr-[^/]*\\.exe$", "interactive": true,
       "sources": ["nas"], "scope": "machine",
       "why": "Firemní aplikace – instalátor má vlastní průvodce.", "detect": "ComArr"
+    },
+    {
+      "id": "bns", "name": "BNS 5", "category": "firemni",
+      "match": "^BNS_Setup_[\\d.]+\\.msi$", "versionRegex": "BNS_Setup_([\\d.]+)\\.msi$",
+      "sources": ["nas"], "scope": "machine",
+      "why": "Vždy varianta pro celý počítač (per machine). Zástupci na ploše a v nabídce Start se sama doplní adresa serveru podle Nastavení_cesty_BNS.txt. Variantu jen pro uživatele (BNS - Per user) předtím odinstalujte ve Vyčistit PC.",
+      "detect": "^BNS( \\d|$)", "closeProcesses": ["Bns.DesktopClient"],
+      "prerequisite": { "name": "Visual Studio Tools for Office Runtime", "file": "vstor_redist.exe", "args": "/q /norestart", "registry": "SOFTWARE\\Microsoft\\VSTO Runtime Setup\\v4R" },
+      "shortcutArgs": { "exe": "Bns.DesktopClient.exe", "name": "BNS", "folder": "Inekon Systems\\BNS", "file": "Nastavení_cesty_BNS.txt", "pattern": "--api-address=\"https?://[A-Za-z0-9.:/_-]+\"" }
     },
     {
       "id": "mywac", "name": "MyWAC", "category": "firemni",
