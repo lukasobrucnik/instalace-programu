@@ -267,7 +267,7 @@ tools/Test-Broker.ps1     ověření na PC (spouštět jako běžný uživatel)
 src/Gui.psm1, MainWindow.xaml   okno
 tools/                    pomůcky pro správce a vývoj (BOM, zástupce, testy)
 ```
-Logy: `C:\ProgramData\InstalaceProgramu\Logs`; při spuštění jako správce se mažou logy starší než `logKeepDays` (365)
+Logy: `C:\ProgramData\InstalaceProgramu\Logs`; při spuštění jako správce se mažou logy starší než `logKeepDays` (30)
 a zbytky pracovních složek starší než `tempKeepDays` (2) dny. Soubory `.ps1/.psm1` musí být v UTF-8 s BOM
 (`tools\Add-Bom.ps1`) a v řetězcích v uvozovkách "" se nesmí používat české „“ – PowerShell je bere jako konec řetězce.
 Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to od v3.1 hlídá sám).

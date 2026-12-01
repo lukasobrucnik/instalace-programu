@@ -123,7 +123,7 @@ function Get-IpSettings {
         MinFreeGb                 = [double](Get-IpValue $j 'minFreeGb' 5)
         BlockFreeGb               = [double](Get-IpValue $j 'blockFreeGb' 1)
         SophosMaxAgeDays          = [int](Get-IpValue $j 'sophosMaxAgeDays' 90)
-        LogKeepDays               = [int](Get-IpValue $j 'logKeepDays' 365)
+        LogKeepDays               = [int](Get-IpValue $j 'logKeepDays' 30)
         TempKeepDays              = [int](Get-IpValue $j 'tempKeepDays' 2)
         OfficeProductId           = [string](Get-IpValue $j 'officeProductId' 'O365BusinessRetail')
     }
