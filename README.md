@@ -1,4 +1,4 @@
-﻿# Instalace programů v3.2
+﻿# Instalace programů v3.3
 
 Nástroj pro správce IT na přípravu a správu firemních počítačů s Windows 10 a 11. Je napsaný ve Windows
 PowerShellu 5.1 s okenním rozhraním (WPF), takže na PC není potřeba nic doinstalovávat.
@@ -14,6 +14,8 @@ PowerShellu 5.1 s okenním rozhraním (WPF), takže na PC není potřeba nic doi
 - **Jazyk uživatelů** – klávesnice, jazyk Windows a formáty pro jednotlivé uživatele, návrh podle AD; mazání profilů.
 - **Záloha a přenos dat uživatele** – plocha, dokumenty, stažené soubory, obrázky a profily prohlížečů
   (záložky, nebo celý profil i s hesly) na NAS / disk a obnova na jiném PC.
+- **Vyčištění PC** – odinstalace předinstalovaného Microsoft 365 v různých jazycích a nepotřebných programů;
+  u softwaru výrobce a nezbytných součástí varuje, že se to výrazně nedoporučuje.
 - **O instalátoru** – technické údaje (kde je aplikace na NAS, cíl záloh, logy), správa a řešení problémů.
 
 **Rychlý start**
@@ -23,7 +25,7 @@ PowerShellu 5.1 s okenním rozhraním (WPF), takže na PC není potřeba nic doi
 3. Dvojklik → aplikace si řekne o práva správce (nebo instaluje přes systémovou úlohu bez UAC).
 
 Cesty k serverům jsou firemní; jiné prostředí upraví `config/settings.json` (cesty, limity),
-`config/catalog.json` (programy) a `config/languages.json` (jazyky poboček).
+`config/catalog.json` (programy), `config/languages.json` (jazyky poboček) a `config/cleanup.json` (pravidla vyčištění PC).
 
 **Verze a historie:** každá verze je v tomto repozitáři jako tag (`v3.0`, `v3.1`, …) – viz
 [Releases / Tags](https://github.com/lukasobrucnik/instalace-programu/tags) a sekce Historie níže.
@@ -36,6 +38,7 @@ Cesty k serverům jsou firemní; jiné prostředí upraví `config/settings.json
 | Spouštěč na plochu | `Instalace-programu.cmd` – na plochu stačí jen on | – |
 | Instalátory | `\\FS01\backup\IT\Programy\_SW` | `settings.json` `sourceRoots` |
 | Zálohy uživatelů | `\\FS01\backup\IT\Backup\Uzivatele-profily` (vznikne při první záloze) | `settings.json` `backupRoot`, v okně jde zvolit jiný cíl |
+| Pravidla vyčištění PC | `config\cleanup.json` ve složce aplikace | přímo v souboru (na NAS) |
 | Logy | `C:\ProgramData\InstalaceProgramu\Logs` (bez práv správce `%LOCALAPPDATA%\InstalaceProgramu\Logs`) | `settings.json` `dataDirectory` |
 | Místní kopie pro systémovou úlohu | `C:\Program Files\InstalaceProgramu` | `settings.json` `appDirectory` |
 
@@ -67,6 +70,31 @@ Tlačítko **Záloha uživatele** v horní liště.
 - Bez práv správce jen vlastní profil (pod vlastním účtem a jeho právy na NAS). Systémová úloha se pro
   zálohy nepoužívá (SYSTEM nemá zápis na NAS).
 - Spuštěný prohlížeč okno nabídne zavřít (otevřené soubory by nešly zkopírovat).
+
+## Vyčištění PC
+
+Tlačítko **Vyčistit PC** v horní liště. Jen správce (bez práv správce je seznam jen k prohlížení).
+
+| Skupina | Obsah | Odinstalace |
+|---|---|---|
+| Microsoft 365 a Office | každý jazyk zvlášť (Click-to-Run), OneNote, rozcestník ze Store | ano; u firemní edice a trvalé licence upozornění |
+| Předinstalované a nepotřebné | zkušební antiviry, hry, Xbox, zprávy, reklamní doplňky výrobců | ano |
+| Ostatní programy | vše, co pravidla neznají | ano, podle uvážení |
+| Software výrobce | Lenovo Vantage, Dell Command / SupportAssist, HP Support Assistant, MyASUS… | jde, ale **výrazně se nedoporučuje** |
+| Technicky nezbytné | ovladače, Visual C++, .NET, WebView2, Edge, Store, zabezpečení, povinné programy z katalogu | jde, ale **výrazně se nedoporučuje** |
+
+- Předem není vybráno nic. Rychlý výběr: *365 jen cizí jazyky* (ponechá jazyk Windows), *365 všechny jazyky*,
+  *Všechny nepotřebné*. Rychlý výběr nikdy nevybere poslední dvě skupiny ani trvalou licenci Office; *všechny jazyky*
+  nevyberou ani firemní edici (Business / Enterprise).
+- Při zaškrtnutí nedoporučené položky vyskočí upozornění s důsledky, závěrečné potvrzení ji vypíše znovu
+  a volba se zapíše do logu.
+- Odinstaluje tiše (Click-to-Run, MSI, Inno Setup, NSIS, `QuietUninstallString`). Štítek **S OKNEM** = odinstalátor
+  tichý režim neumí. Aplikace ze Store se odeberou všem uživatelům i pro nové uživatele.
+- Součásti, které Windows odebrat nedovolí, se nenabízejí. Spuštěný Office se zavře bez uložení (potvrzení upozorní).
+- Bezpečnost: systémová úloha tuto funkci nemá. Příkazy z registru uživatele se nespouští s právy správce,
+  ale pod přihlášeným uživatelem.
+- Pravidla: `config/cleanup.json` – první pravidlo, které sedí (`name`, `publisher`, `appx` = regulární výrazy), platí.
+- Odinstalaci nejde vrátit zpět, jen program znovu nainstalovat.
 
 ## Výkon (slabší PC)
 
@@ -128,6 +156,7 @@ InstalaceProgramu.ps1 -Bundle kancelar           povinný základ + balíček
 InstalaceProgramu.ps1 -Items 7zip,libreoffice -Scope user
 InstalaceProgramu.ps1 -Bundle novy-pc -DryRun    jen vypíše plán, nic neinstaluje
 InstalaceProgramu.ps1 -Scan                      co skript na NAS našel
+InstalaceProgramu.ps1 -CleanupReport             co nabízí okno Vyčištění PC (nic neodinstaluje)
 InstalaceProgramu.ps1 -LanguageReport            uživatelé PC, doménový/místní, jazyk, návrh z AD
 InstalaceProgramu.ps1 -SetLanguage de-AT -ForUser FIRMA\jnovak,FIRMA\pdvorak
 InstalaceProgramu.ps1 -SetLanguage sk-SK -ForUser default    jazyk pro nové uživatele
@@ -201,6 +230,7 @@ InstalaceProgramu.ps1     vstup: okno i příkazová řádka
 config/settings.json      cesty k NAS, časové limity
 config/catalog.json       programy, pravidla rozpoznání, vyloučení, balíčky
 config/languages.json     jazyky poboček: klávesnice, formáty, GeoID, časové pásmo, návrh podle země
+config/cleanup.json       vyčištění PC: skupiny a pravidla (nepotřebné / výrobce / nezbytné)
 src/Language.psm1         jazyk uživatelů: seznam uživatelů, AD, přiřazení, jazykové balíčky
 tools/Apply-UserLanguage.ps1  nastaví jazyk pod uživatelem (při přihlášení / hned)
 src/Common.psm1           nastavení, log, chráněné složky, přihlášený uživatel
@@ -209,6 +239,7 @@ src/Health.psm1           kontrolky a návody krok za krokem
 src/Install.psm1          tichá instalace, záloha přes winget, chyby, hlídání oken
 src/Broker.psm1           instalace bez práv správce: požadavky okno -> systémová úloha
 src/Backup.psm1           záloha a obnova dat uživatele (složky, prohlížeče, DPAPI), robocopy
+src/Cleanup.psm1          vyčištění PC: seznam programů, rozdělení do skupin, tichá odinstalace
 tools/Install-Broker.ps1  nasazení systémové úlohy (GPO, jako SYSTEM)
 tools/Start-Broker.ps1    spouští systémová úloha (obnoví kopii z NAS, zpracuje požadavky)
 tools/Test-Broker.ps1     ověření na PC (spouštět jako běžný uživatel)
@@ -221,6 +252,9 @@ Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to 
 
 ## Historie
 
+- **3.3 (2026-12-01)** – okno Vyčištění PC (předinstalovaný Microsoft 365 v různých jazycích a nepotřebné programy,
+  upozornění u softwaru výrobce a nezbytných součástí), `-CleanupReport`. AnyDesk už není povinný základ – je jen
+  volitelný (IT a správa) a není v žádném balíčku.
 - **3.2 (2026-11-24)** – záloha: upozornění a návod na export hesel do CSV (Chrome, Edge, Brave, Opera,
   Firefox) před zálohou, návod na import po obnově; Firefox po obnově použije obnovený profil i na PC
   s jinou cestou instalace.

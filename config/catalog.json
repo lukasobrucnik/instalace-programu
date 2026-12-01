@@ -92,7 +92,7 @@
       "detect": "^7-Zip", "closeProcesses": ["7zFM"]
     },
     {
-      "id": "anydesk", "name": "AnyDesk", "category": "zaklad", "required": true,
+      "id": "anydesk", "name": "AnyDesk", "category": "sprava",
       "match": "^AnyDesk\\.exe$",
       "args": { "exe": "--install \"%ProgramFiles(x86)%\\AnyDesk\" --start-with-win --silent --create-shortcuts --create-desktop-icon" },
       "winget": "AnyDesk.AnyDesk", "sources": ["nas", "winget"], "scope": "machine",

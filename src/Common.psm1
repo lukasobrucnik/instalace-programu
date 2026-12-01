@@ -15,7 +15,7 @@ $script:UninstallKeys = @(
 $script:TrustedOwnerSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 $script:SecuredDirectories = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $script:LogFile = $null
-$script:IpVersion = '3.2 (2026-11-24)'
+$script:IpVersion = '3.3 (2026-12-01)'
 # Zdrojový kód a historie verzí (každá nová verze se nahrává i sem)
 $script:IpRepoUrl = 'https://github.com/lukasobrucnik/instalace-programu'
 # Kde je aplikace (backend) na NAS. Spouštěč na ploše (Instalace-programu.cmd) čte stejnou hodnotu z registru.
@@ -104,6 +104,8 @@ function Get-IpSettings {
         TempDirectory             = Join-Path $data 'Temp'
         IndexPath                 = Join-Path $data 'nas-index.json'
         LanguagesPath             = Join-Path (Split-Path -Parent $Path) 'languages.json'
+        # pravidla okna Vyčištění PC
+        CleanupPath               = Join-Path (Split-Path -Parent $Path) 'cleanup.json'
         # true = i uživatel bez práv správce (přes systémovou úlohu) smí nastavit jazyk komukoli a celému PC
         LanguageForAll            = [bool](Get-IpValue $j 'languageForAll' $true)
         # true = i uživatel bez práv správce smí mazat profily/účty ostatních (výchozí jen správce)

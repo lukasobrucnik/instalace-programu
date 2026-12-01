@@ -31,6 +31,8 @@
     Vynutit dotaz UAC i tam, kde je systémová úloha (IT: ruční výjimky a programy s průvodcem).
 .PARAMETER LanguageReport
     Vypíše uživatele PC (doménový / místní), jejich jazyk a přiřazení z okna Jazyk uživatelů.
+.PARAMETER CleanupReport
+    Vypíše, co nabízí okno Vyčištění PC (skupiny, způsob odinstalace). Nic neodinstaluje.
 .PARAMETER SetLanguage
     Přiřadí jazyk z config\languages.json (např. de-DE) uživatelům v -ForUser a nastaví klávesnici,
     jazyk Windows a formáty. Prázdný řetězec '' přiřazení zruší.
@@ -38,6 +40,8 @@
     DOMENA\login, SID nebo default (= noví uživatelé). Pro -SetLanguage.
 
 .NOTES
+    Verze 3.3 (2026-12-01) – nové okno Vyčištění PC (předinstalovaný Microsoft 365 v různých jazycích, nepotřebné
+    programy; u softwaru výrobce a nezbytných součástí upozornění), AnyDesk je jen volitelný.
     Verze 3.2 (2026-11-24) – záloha: export / import hesel prohlížečů (CSV), Firefox po obnově použije obnovený profil.
     Verze 3.1 (2026-11-24) – nové okno Záloha uživatele (záloha / obnova plochy, dokumentů, stažených
     souborů a profilů prohlížečů), technické údaje v okně O instalátoru, změna adresy backendu, odlehčení
@@ -69,6 +73,7 @@ param(
     [switch] $Broker,
     [switch] $Elevate,
     [switch] $LanguageReport,
+    [switch] $CleanupReport,
     [string] $SetLanguage,
     [string[]] $ForUser = @()
 )
@@ -78,7 +83,7 @@ $exit = @{ Ok = 0; Failed = 1; BadInput = 2; Reboot = 3010 }
 $scriptPath = @($PSCommandPath, $MyInvocation.MyCommand.Path) | Where-Object { $_ } | Select-Object -First 1
 $root = Split-Path -Parent $scriptPath
 $src = Join-Path $root 'src'
-$mode = if ($Broker) { 'broker' } elseif ($PSBoundParameters.ContainsKey('SetLanguage')) { 'setlang' } elseif ($LanguageReport) { 'langreport' } elseif ($Scan) { 'scan' } elseif ($SelfTest) { 'selftest' } elseif ($NoGui -or $DryRun -or $Bundle -or $Items.Count) { 'cli' } else { 'gui' }
+$mode = if ($Broker) { 'broker' } elseif ($PSBoundParameters.ContainsKey('SetLanguage')) { 'setlang' } elseif ($LanguageReport) { 'langreport' } elseif ($CleanupReport) { 'cleanreport' } elseif ($Scan) { 'scan' } elseif ($SelfTest) { 'selftest' } elseif ($NoGui -or $DryRun -or $Bundle -or $Items.Count) { 'cli' } else { 'gui' }
 
 function Test-Admin {
     $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -139,7 +144,7 @@ function Write-Diagnostics {
     & $line 'Systémová úloha' $(if ($brk) { 'nainstalovaná – instalace bez UAC' } else { 'chybí – bude potřeba UAC (účet správce)' }) ($brk -or (Test-Admin))
     & $line 'Režim vlákna' ([Threading.Thread]::CurrentThread.GetApartmentState()) $true
     & $line 'Skript' $scriptPath $true
-    foreach ($f in 'config\settings.json', 'config\catalog.json', 'src\Gui.psm1', 'src\Backup.psm1', 'src\MainWindow.xaml') { $ok = Test-Path -LiteralPath (Join-Path $root $f); & $line $f $(if ($ok) { 'nalezen' } else { 'CHYBÍ – nakopírujte celou složku' }) $ok }
+    foreach ($f in 'config\settings.json', 'config\catalog.json', 'config\cleanup.json', 'src\Gui.psm1', 'src\Backup.psm1', 'src\Cleanup.psm1', 'src\MainWindow.xaml') { $ok = Test-Path -LiteralPath (Join-Path $root $f); & $line $f $(if ($ok) { 'nalezen' } else { 'CHYBÍ – nakopírujte celou složku' }) $ok }
     foreach ($p in Get-ExecutionPolicy -List) { $forced = $p.Scope -in @('MachinePolicy', 'UserPolicy') -and $p.ExecutionPolicy -notin @('Undefined', 'Bypass', 'Unrestricted'); & $line "Policy $($p.Scope)" $p.ExecutionPolicy (-not $forced) }
     Write-Host ''
 }
@@ -177,7 +182,7 @@ try {
     }
     if ($mode -ne 'gui') { try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { } }
 
-    foreach ($m in 'Common', 'NasIndex', 'Health', 'Install', 'Language', 'Broker', 'Backup') { Import-Module (Join-Path $src "$m.psm1") -Force }
+    foreach ($m in 'Common', 'NasIndex', 'Health', 'Install', 'Language', 'Broker', 'Backup', 'Cleanup') { Import-Module (Join-Path $src "$m.psm1") -Force }
     $settings = Get-IpSettings -Path (Join-Path $root 'config\settings.json')
     $catalog = Read-IpCatalog -Path (Join-Path $root 'config\catalog.json')
 
@@ -216,6 +221,15 @@ try {
             $d = (Read-IpLanguageAssignments -Settings $settings)['default']
             if ($d) { Write-Host "  Noví uživatelé: $($d.Language)" }
             Write-Host '  * = přihlášen' -ForegroundColor DarkGray
+            exit $exit.Ok
+        }
+        'cleanreport' {
+            $r = Get-IpCleanupItems -Settings $settings -Catalog $catalog -User (Get-IpLoggedOnUser)
+            Write-Host "$([Environment]::MachineName) · $($r.Maker) · ponechat jazyk 365: $(if ($r.KeepLang) { $r.KeepLang } else { '–' })" -ForegroundColor Cyan
+            foreach ($g in $r.Groups) {
+                Write-Host "$($g.Name)$(if ($g.Risk) { '  (odinstalace se výrazně nedoporučuje)' })" -ForegroundColor $(if ($g.Risk) { 'Red' } else { 'Yellow' })
+                foreach ($i in @($r.Items | Where-Object Group -eq $g.Id)) { Write-Host ('  {0,-52} {1,-7} {2,-5} {3}' -f $i.Name, $i.Kind, $i.Scope, $i.Publisher) }
+            }
             exit $exit.Ok
         }
         'setlang' {

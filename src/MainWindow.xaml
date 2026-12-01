@@ -128,6 +128,7 @@
           </StackPanel>
           <StackPanel Orientation="Horizontal" Margin="7,2,0,2">
             <Button x:Name="BtnBackup" Style="{StaticResource HdBtn}" Content="Záloha uživatele" ToolTip="Záloha a přenos dat uživatele: plocha, dokumenty, stažené soubory, profily prohlížečů (záložky, hesla)"/>
+            <Button x:Name="BtnClean" Style="{StaticResource HdBtn}" Content="Vyčistit PC" Margin="6,0,0,0" ToolTip="Odinstalace předinstalovaného Microsoft 365 v různých jazycích a nepotřebných programů"/>
             <Button x:Name="BtnLang" Style="{StaticResource HdBtn}" Content="Jazyk uživatelů" Margin="6,0,0,0" ToolTip="Jazyk, klávesnice a formáty pro jednotlivé uživatele tohoto počítače"/>
             <Button x:Name="BtnNas" Style="{StaticResource HdBtn}" Content="Obsah NAS" Margin="6,0,0,0"/>
             <Button x:Name="BtnManual" Style="{StaticResource HdBtn}" BorderThickness="0" Foreground="#93A9AF" Content="O instalátoru" Margin="4,0,0,0" ToolTip="Technické údaje (kde je aplikace na NAS, cíl záloh, logy), správa a řešení problémů"/>
