@@ -116,12 +116,17 @@ function Get-IpHealthCheck { param([string] $Key) return @($script:S.Health | Wh
 function Get-IpState { param([string] $Key) $c = Get-IpHealthCheck $Key; if ($c) { return $c.State } return 'na' }
 
 function Get-IpCtx {
-    return @{
+    # Drží se, dokud se nezmění stav, uživatel, winget nebo přiřazené jazyky (volá se pro každou položku).
+    $s0 = $script:S; $k = $s0.CtxKey
+    if ($s0.Ctx -and $k -and [object]::ReferenceEquals($k[0], $s0.Health) -and [object]::ReferenceEquals($k[1], $s0.User) -and $k[2] -eq $s0.Winget -and [object]::ReferenceEquals($k[3], $s0.LangAssign)) { return $s0.Ctx }
+    $s0.CtxKey = @($s0.Health, $s0.User, $s0.Winget, $s0.LangAssign)
+    $s0.Ctx = @{
         NasOk = (Get-IpState 'nas') -ne 'err' -and (Get-IpState 'nas') -ne 'na'
         NetOk = (Get-IpState 'inet') -ne 'err' -and (Get-IpState 'inet') -ne 'na'
         Winget = $script:S.Winget; User = $script:S.User
         Lang = $(if ($script:S.User) { Get-IpInstallLanguage -Map $script:S.LangAssign -Sid $script:S.User.Sid } else { '' })
     }
+    return $s0.Ctx
 }
 function Get-IpScopeOf { param($Item)
     if ($Item.Scope -eq 'machine') { return 'all' }
@@ -133,7 +138,17 @@ function Get-IpScopeOf { param($Item)
 }
 function Get-IpPlan { param($Item)
     $v = if ($script:S.Ver.ContainsKey($Item.Id)) { $script:S.Ver[$Item.Id] } else { '' }
-    return Resolve-IpPlanEntry -Item $Item -Index $script:S.Index -Ctx (Get-IpCtx) -Version $v -Scope (Get-IpScopeOf $Item) -OfficeLang ([string]$script:S.OffLang[$Item.Id])
+    $sc = Get-IpScopeOf $Item; $ol = [string]$script:S.OffLang[$Item.Id]; $ctx = Get-IpCtx; $ix = $script:S.Index
+    if ($Item.Exception) { return Resolve-IpPlanEntry -Item $Item -Index $ix -Ctx $ctx -Version $v -Scope $sc -OfficeLang $ol }
+    # Plán se při překreslení počítá mnohokrát – drží se, dokud se nezmění stav (Ctx), index NAS nebo volby položky.
+    $fc = [bool]($ix -and $ix.FromCache)
+    if (-not $script:S.PlanCache -or -not [object]::ReferenceEquals($script:S.PlanCtx, $ctx) -or -not [object]::ReferenceEquals($script:S.PlanIx, $ix) -or $script:S.PlanFc -ne $fc) {
+        $script:S.PlanCache = @{}; $script:S.PlanCtx = $ctx; $script:S.PlanIx = $ix; $script:S.PlanFc = $fc
+    }
+    $key = "$($Item.Id)|$v|$sc|$ol"
+    $p = $script:S.PlanCache[$key]
+    if (-not $p) { $p = Resolve-IpPlanEntry -Item $Item -Index $ix -Ctx $ctx -Version $v -Scope $sc -OfficeLang $ol; $script:S.PlanCache[$key] = $p }
+    return $p
 }
 function Get-IpStatusText { param($Item)
     if ($Item.Exception) { return @('miss', 'ruční výjimka') }
@@ -191,11 +206,13 @@ $script:HealthJob = {
     $Queue.Enqueue([pscustomobject]@{ Kind = 'health'; User = $user; Winget = $winget; Index = $index; Installed = $installed; Health = $health })
 }
 
-function Start-IpHealthCheck { param([bool] $Rescan = $true)
+function Start-IpHealthCheck { param([bool] $Rescan = $true, [switch] $Light)
+    # -Light = průběžná kontrola na pozadí: hlavní okno se překreslí, jen když se něco změnilo (dřív 2x za minutu cca 1 s)
     if (@($script:S.Jobs | Where-Object Kind -eq 'health').Count) { return }
     $script:S.Checking = $true
     if ($Rescan) { $script:S.ScanMsg = 'Ověřuji NAS, internet a obsah NAS…' }
-    Update-IpAll
+    if ($Light -and $script:S.ViewKey) { Update-IpHeader; Update-IpStart; if ($script:C.BtnInstall.Visibility -eq 'Visible') { $script:C.BtnInstall.IsEnabled = $false } }
+    else { $script:S.ViewKey = ''; Update-IpAll }
     Start-IpJob -Kind 'health' -Script $script:HealthJob -Params @{ Settings = $script:S.Settings; Catalog = $script:S.Catalog; Queue = $script:S.Queue; Rescan = $Rescan; OldIndex = $(if ($Rescan) { $null } else { $script:S.Index }); Broker = [bool]$script:S.UseBroker; AppxCache = $script:S.AppxCache }
 }
 
@@ -312,6 +329,15 @@ function Invoke-IpPump {
         catch { Write-IpUiError $_ }
     }
     Complete-IpJobs
+    if ($dirty -and $script:S.Health) {
+        # beze změny: stačí lišta, úvodní stránka a tlačítko Instalovat
+        $vk = try { Get-IpViewKey } catch { '' }
+        if ($vk -and $vk -eq $script:S.ViewKey -and -not $runDirty -and -not $whoDirty -and -not $script:S.Run) {
+            Update-IpHeader; Update-IpStart; $script:C.BtnInstall.IsEnabled = [bool]$script:S.CanInstall; $dirty = $false
+            if ($script:S.StatusWin) { Update-IpStatusWindow }
+        }
+        else { $script:S.ViewKey = $vk }
+    }
     if ($dirty) { Update-IpAll; if ($script:S.StatusWin) { Update-IpStatusWindow } }
     elseif ($runDirty) { Update-IpMiddle; Update-IpLeftRightEnabled }
     elseif ($whoDirty) { Update-IpBundles }
@@ -600,6 +626,27 @@ function New-IpSelRow { param($Item)
     return $g
 }
 
+function Get-IpRunningNames {
+    # Názvy běžících procesů – jeden výpis pro všechny položky.
+    $h = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in [Diagnostics.Process]::GetProcesses()) { try { [void]$h.Add($p.ProcessName) } catch { } finally { $p.Dispose() } }
+    return , $h
+}
+
+function Get-IpViewKey {
+    # Vše z průběžné kontroly, co je vidět v hlavním okně. Když se nezmění, není co překreslovat.
+    $s0 = $script:S; $run = Get-IpRunningNames
+    $sb = New-Object Text.StringBuilder
+    [void]$sb.Append("$($s0.User.Sid)|$($s0.Winget)|$([Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($s0.Index))|$([bool]($s0.Index -and $s0.Index.FromCache))|$([Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($s0.LangAssign))|")
+    foreach ($h in @($s0.Health)) { [void]$sb.Append("$($h.Key)=$($h.State)/$($h.Title)$(if ($h.Key -eq 'disk') { "/$($h.Detail)" });") }
+    foreach ($i in @($s0.Catalog.Items)) {
+        $st = $s0.Installed[$i.Id]; [void]$sb.Append("$($i.Id)=$($st.Installed)/$($st.Version)/$($st.Scope)")
+        foreach ($c in $i.CloseProcesses) { if ($run.Contains([string]$c)) { [void]$sb.Append("+$c") } }
+        [void]$sb.Append(';')
+    }
+    return $sb.ToString()
+}
+
 function Get-IpNotes {
     $n = New-Object System.Collections.Generic.List[object]
     $sel = @(Get-IpSelected); $plans = @{}; foreach ($i in $sel) { $plans[$i.Id] = Get-IpPlan $i }
@@ -626,7 +673,8 @@ function Get-IpNotes {
     if (@($sel | Where-Object { $plans[$_.Id].Ok -and $plans[$_.Id].Scope -eq 'user' }).Count -and $script:S.User) { $n.Add(@('info', "Instalace »Uživatel« poběží v relaci $($script:S.User.Short), ne pod účtem správce. Uživatel musí zůstat přihlášený.")) }
     $inter = @($sel | Where-Object { $plans[$_.Id].Ok -and ($_.Interactive -or $_.Exception -or ($plans[$_.Id].Source -eq 'nas' -and $_.NasInteractive)) })
     if ($inter.Count) { $n.Add(@('warn', ((($inter | ForEach-Object Name) -join ', ') + ' ' + $(if ($inter.Count -gt 1) { 'otevřou' } else { 'otevře' }) + ' vlastní okno instalátoru. Zůstaňte u počítače.'))) }
-    $close = @($sel | Where-Object { $plans[$_.Id].Ok -and @($_.CloseProcesses | Where-Object { Get-Process -Name $_ -ErrorAction SilentlyContinue }).Count })
+    $run = Get-IpRunningNames
+    $close = @($sel | Where-Object { $plans[$_.Id].Ok -and @($_.CloseProcesses | Where-Object { $run.Contains([string]$_) }).Count })
     if ($close.Count) { $n.Add(@('warn', ('Před instalací se zavřou běžící programy: ' + (($close | ForEach-Object Name) -join ', ') + '. Uložte si práci.'))) }
     # víc vydání Office najednou nebo vedle už nainstalovaného
     $offAll = @(Get-IpAllItems | Where-Object { $_.Type -like 'office*' }); $offSel = @($sel | Where-Object { $_.Type -like 'office*' })
@@ -700,6 +748,7 @@ function Update-IpMiddle {
     $uname = if ($script:S.User) { $script:S.User.Short } else { 'uživatele' }
     $script:C.SumText.Text = "$all pro všechny uživatele · $usr jen pro $uname · $inet z internetu · odhad $min min"
     $script:C.BtnInstall.Content = "Instalovat vybrané ($($ok.Count))"
+    $script:S.CanInstall = $ok.Count -gt 0
     $script:C.BtnInstall.IsEnabled = $ok.Count -gt 0 -and -not $script:S.Checking
     $script:C.BtnInstall.Visibility = 'Visible'; $script:C.BtnCancel.Visibility = 'Collapsed'; $script:C.BtnNew.Visibility = 'Collapsed'; $script:C.BtnLog.Visibility = 'Collapsed'
     $script:C.BtnClear.IsEnabled = @($chosen).Count -gt 0 -or $null -ne $script:S.Bundle
@@ -722,7 +771,8 @@ function Update-IpCatalogCombo {
 
 function Get-IpCatName { param($Item)
     if ($Item.Exception) { return $script:ExCategory }
-    return [string](($script:S.Catalog.Categories | Where-Object id -eq $Item.Category).name)
+    if (-not $script:S.CatNames) { $script:S.CatNames = @{}; foreach ($c in $script:S.Catalog.Categories) { $script:S.CatNames[[string]$c.id] = [string]$c.name } }
+    return [string]$script:S.CatNames[[string]$Item.Category]
 }
 
 function Update-IpCatalog {
@@ -791,7 +841,7 @@ function Start-IpInstall { param([object[]] $Only)
     if ($script:S.L.Busy) { Show-IpToast 'Počkejte na dokončení nastavení jazyka / mazání profilů.'; return }
     if ($script:S.B.Busy) { Show-IpToast 'Počkejte na dokončení zálohy nebo obnovy (okno Záloha uživatele).'; return }
     if (Test-IpBusy) { return }
-    $ctx = Get-IpCtx
+    $ctx = (Get-IpCtx).Clone()
     $order = if ($Only) { $Only } else { @(Get-IpAllItems | Where-Object Required) + @(Get-IpAllItems | Where-Object { -not $_.Required -and $script:S.Sel.Contains($_.Id) }) }
     $plan = New-Object System.Collections.Generic.List[object]
     if (-not $Only -or -not $script:S.Run) {
@@ -2989,6 +3039,7 @@ function Show-IpApp {
     $script:S = @{
         Settings = $Settings; Catalog = $Catalog; SrcDir = $SrcDir; Win = $win; Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
         Jobs = New-Object System.Collections.ArrayList; Health = @(); Index = $null; Installed = @{}; User = $null; Winget = $null
+        Ctx = $null; CtxKey = $null; PlanCache = $null; PlanCtx = $null; PlanIx = $null; PlanFc = $false; CatNames = $null; ViewKey = ''; CanInstall = $false
         OffLang = @{}; Sel = $sel; Bundle = $null; Mode = 'rec'; Scope = @{}; Ver = @{}; Cat = 'Všechny kategorie'; Query = ''; Miss = $false; Run = $null
         Allowed = [ordered]@{}; Done = @{}; Checking = $true; ScanMsg = 'Ověřuji NAS, internet a obsah NAS…'; CheckedAt = $null; Page = 'start'
         StatusWin = $null; StatusKey = 'nas'; NasWin = $null; ManualWin = $null; DebugDone = $false; Updating = $false
@@ -3035,7 +3086,10 @@ function Show-IpApp {
     $script:C.BtnNew.Add_Click({ Invoke-IpSafe { $script:S.Run = $null; Update-IpAll } })
     $script:C.BtnLog.Add_Click({ Invoke-IpSafe { $f = Get-IpLogFile; if ($f -and (Test-Path $f)) { Start-Process notepad.exe -ArgumentList "`"$f`"" } } })
     foreach ($rb in 'RbRec', 'RbAll', 'RbUser') { $script:C[$rb].Add_Checked({ param($s, $e) Invoke-IpSafe { $script:S.Mode = @{ RbRec = 'rec'; RbAll = 'all'; RbUser = 'user' }[$s.Name]; $script:S.Scope = @{}; if ($script:S.Health) { Update-IpMiddle } } }) }
-    $script:C.TxtSearch.Add_TextChanged({ param($s, $e) Invoke-IpSafe { $script:S.Query = $s.Text; $script:C.SearchHint.Visibility = if ($s.Text) { 'Collapsed' } else { 'Visible' }; Update-IpCatalog } })
+    # seznam se překreslí až po krátké odmlce v psaní, ne po každém písmenu
+    $script:SearchTimer = New-Object Windows.Threading.DispatcherTimer; $script:SearchTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+    $script:SearchTimer.Add_Tick({ $script:SearchTimer.Stop(); Invoke-IpSafe { Update-IpCatalog } })
+    $script:C.TxtSearch.Add_TextChanged({ param($s, $e) Invoke-IpSafe { $script:S.Query = $s.Text; $script:C.SearchHint.Visibility = if ($s.Text) { 'Collapsed' } else { 'Visible' }; $script:SearchTimer.Stop(); $script:SearchTimer.Start() } })
     $script:C.ChkMissing.Add_Click({ param($s, $e) Invoke-IpSafe { $script:S.Miss = [bool]$s.IsChecked; Update-IpCatalog } })
     $script:C.CmbCat.Add_SelectionChanged({ param($s, $e) Invoke-IpSafe { if (-not $script:S.Updating -and $s.SelectedItem) { $script:S.Cat = [string]$s.SelectedItem; Update-IpCatalog } } })
     $win.Add_Closing({ param($s, $e)
@@ -3068,10 +3122,10 @@ function Show-IpApp {
     # po návratu do okna se hned doběhne, pokud je poslední kontrola starší než minuta.
     $pulse.Add_Tick({ Invoke-IpSafe {
                 $active = @(@($script:S.Win, $script:S.L.Win, $script:S.B.Win, $script:S.K.Win, $script:S.NasWin, $script:S.StatusWin, $script:S.ManualWin) | Where-Object { $_ -and $_.IsActive }).Count
-                if ($active -and $script:S.Win.WindowState -ne 'Minimized' -and -not (Test-IpBusy) -and -not $script:S.Checking -and -not $script:S.B.Busy -and -not $script:S.K.Busy) { Start-IpHealthCheck -Rescan $false } } })
+                if ($active -and $script:S.Win.WindowState -ne 'Minimized' -and -not (Test-IpBusy) -and -not $script:S.Checking -and -not $script:S.B.Busy -and -not $script:S.K.Busy) { Start-IpHealthCheck -Rescan $false -Light } } })
     $pulse.Start()
     $win.Add_Activated({ Invoke-IpSafe {
-                if ($script:S.CheckedAt -and ((Get-Date) - $script:S.CheckedAt).TotalSeconds -gt 70 -and -not (Test-IpBusy) -and -not $script:S.Checking -and -not $script:S.B.Busy -and -not $script:S.K.Busy) { Start-IpHealthCheck -Rescan $false } } })
+                if ($script:S.CheckedAt -and ((Get-Date) - $script:S.CheckedAt).TotalSeconds -gt 70 -and -not (Test-IpBusy) -and -not $script:S.Checking -and -not $script:S.B.Busy -and -not $script:S.K.Busy) { Start-IpHealthCheck -Rescan $false -Light } } })
 
     Write-IpLog -Settings $Settings -Message "=== Start Instalace programů v3 na $([Environment]::MachineName) jako $([Environment]::UserDomainName)\$([Environment]::UserName) ==="
     Update-IpAll

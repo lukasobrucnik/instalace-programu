@@ -142,11 +142,7 @@ function Get-IpMachineSid {
 function Get-IpLoggedOnSids {
     # Kdo je teď přihlášený (vlastníci explorer.exe, i přes rychlé přepínání uživatelů).
     $h = @{}
-    try {
-        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)) {
-            try { $s = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop).Sid; if ($s) { $h[[string]$s] = $true } } catch { }
-        }
-    } catch { }
+    foreach ($p in @(Get-IpProcessOwners -Names 'explorer')) { if ($p.Sid) { $h[[string]$p.Sid] = $true } }
     return $h
 }
 

@@ -125,7 +125,8 @@ Tlačítko **Vyčistit PC** v horní liště. Jen správce (bez práv správce j
 
 ## Výkon (slabší PC)
 
-Úlohy na pozadí sdílí jeden fond runspace (moduly se načtou jednou). Seznam balíčků Appx se drží
+Úlohy na pozadí sdílí jeden fond runspace (moduly se načtou jednou). Vlastníci procesů se zjišťují jedním voláním
+Windows, plán programů se drží v paměti a průběžná kontrola překreslí okno jen při změně. Seznam balíčků Appx se drží
 10 minut a po instalaci se obnoví. Průběžná kontrola stavu (každou minutu) běží jen když je aplikace
 v popředí; po návratu do okna se hned doběhne.
 

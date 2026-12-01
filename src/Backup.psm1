@@ -62,19 +62,13 @@ function Get-IpBkMachineSid {
 function Get-IpBkProcessOwners {
     # Procesy prohlížečů (a explorer.exe) -> SID vlastníka. Výsledek: @{ SID = @{ název = počet } }
     $h = @{}
-    $names = @(@($script:Browsers | ForEach-Object { "$($_.Proc).exe" }) + 'explorer.exe')
-    $filter = ($names | ForEach-Object { "Name='$_'" }) -join ' OR '
-    try {
-        foreach ($p in @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop)) {
-            try {
-                $s = [string](Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop).Sid
-                if (-not $s) { continue }
-                if (-not $h.ContainsKey($s)) { $h[$s] = @{} }
-                $n = [IO.Path]::GetFileNameWithoutExtension([string]$p.Name).ToLowerInvariant()
-                $h[$s][$n] = 1 + [int]$h[$s][$n]
-            } catch { }
-        }
-    } catch { }
+    foreach ($p in @(Get-IpProcessOwners -Names (@($script:Browsers | ForEach-Object Proc) + 'explorer'))) {
+        $s = [string]$p.Sid
+        if (-not $s) { continue }
+        if (-not $h.ContainsKey($s)) { $h[$s] = @{} }
+        $n = $p.Name.ToLowerInvariant()
+        $h[$s][$n] = 1 + [int]$h[$s][$n]
+    }
     return $h
 }
 
@@ -165,6 +159,13 @@ function Test-IpBkSkip { param([string] $Name, [string[]] $Patterns)
     return $false
 }
 
+function ConvertTo-IpSkipRegex { param([string[]] $Patterns)
+    # Vzory s * a ? (jako -like, bez ohledu na velikost písmen) -> jeden regulární výraz; $null = žádné vzory.
+    $p = @($Patterns | Where-Object { $_ }); if (-not $p.Count) { return $null }
+    $rx = ($p | ForEach-Object { [regex]::Escape($_).Replace('\*', '.*').Replace('\?', '.') }) -join '|'
+    return (New-Object regex "^(?:$rx)\z", 'IgnoreCase, CultureInvariant, Singleline')
+}
+
 function Measure-IpFolder {
     <#
     .SYNOPSIS
@@ -172,6 +173,7 @@ function Measure-IpFolder {
     #>
     param([Parameter(Mandatory)] [string] $Path, [string[]] $SkipDirs = @(), [string[]] $OnlyFiles = @(), [int] $MaxDepth = 64, [int] $MaxSeconds = 90)
     $size = [long]0; $files = 0; $partial = $false
+    $rxDir = ConvertTo-IpSkipRegex $SkipDirs; $rxOnly = ConvertTo-IpSkipRegex $OnlyFiles; $rxSkip = ConvertTo-IpSkipRegex $script:FileSkip
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $stack = New-Object 'System.Collections.Generic.Stack[object]'
     $stack.Push(@($Path, 0))
@@ -184,12 +186,12 @@ function Measure-IpFolder {
         foreach ($e in $entries) {
             if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             if ($e.Attributes -band [IO.FileAttributes]::Directory) {
-                if ($cur[1] + 1 -lt $MaxDepth -and -not (Test-IpBkSkip $e.Name $SkipDirs)) { $stack.Push(@($e.FullName, ($cur[1] + 1))) }
+                if ($cur[1] + 1 -lt $MaxDepth -and -not ($rxDir -and $rxDir.IsMatch($e.Name))) { $stack.Push(@($e.FullName, ($cur[1] + 1))) }
                 continue
             }
             if (([int]$e.Attributes) -band $cloud) { continue }
-            if ($OnlyFiles.Count -and -not (Test-IpBkSkip $e.Name $OnlyFiles)) { continue }
-            if (Test-IpBkSkip $e.Name $script:FileSkip) { continue }
+            if ($rxOnly -and -not $rxOnly.IsMatch($e.Name)) { continue }
+            if ($rxSkip -and $rxSkip.IsMatch($e.Name)) { continue }
             $size += $e.Length; $files++
         }
     }
@@ -268,13 +270,9 @@ function Stop-IpUserBrowsers {
         Zavře prohlížeče uživatele (nejdřív slušně, po 8 s natvrdo). Otevřené soubory profilu by jinak nešly zkopírovat.
     #>
     param([Parameter(Mandatory)] [string] $Sid, [string[]] $Ids = @())
-    $names = @($script:Browsers | Where-Object { $Ids.Count -eq 0 -or $Ids -contains $_.Id } | ForEach-Object { "$($_.Proc).exe" })
+    $names = @($script:Browsers | Where-Object { $Ids.Count -eq 0 -or $Ids -contains $_.Id } | ForEach-Object Proc)
     if (-not $names.Count) { return 0 }
-    $filter = ($names | ForEach-Object { "Name='$_'" }) -join ' OR '
-    $mine = @(foreach ($p in @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue)) {
-            $s = try { [string](Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop).Sid } catch { '' }
-            if ($s -eq $Sid) { [int]$p.ProcessId }
-        })
+    $mine = @(Get-IpProcessOwners -Names $names | Where-Object { $_.Sid -eq $Sid } | ForEach-Object Pid)
     foreach ($id in $mine) { try { [void](Get-Process -Id $id -ErrorAction Stop).CloseMainWindow() } catch { } }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt 8 -and @($mine | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count) { Start-Sleep -Milliseconds 400 }

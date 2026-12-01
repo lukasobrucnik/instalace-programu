@@ -334,6 +334,59 @@ function ConvertTo-IpUncPath {
 
 #region Přihlášený uživatel
 
+function Get-IpProcessOwners {
+    <#
+    .SYNOPSIS
+        Procesy daných názvů (bez .exe) a SID jejich vlastníků: Pid, Session, Name, Sid ('' = nejde zjistit).
+    .NOTES
+        Jedno volání WTSEnumerateProcesses (desítky ms). Dřív CIM GetOwnerSid na každý proces – s otevřeným prohlížečem 8–12 s.
+        Když volání selže, použije se CIM.
+    #>
+    param([Parameter(Mandatory)] [string[]] $Names)
+    try {
+        if (-not ('InstalaceProgramu.ProcessOwners' -as [type])) {
+            try {
+                Add-Type -TypeDefinition @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+namespace InstalaceProgramu {
+  public static class ProcessOwners {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Info { public int Session; public int Pid; public IntPtr Name; public IntPtr Sid; }
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool WTSEnumerateProcessesW(IntPtr server, int reserved, int version, out IntPtr info, out int count);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
+    public static List<string[]> Get() {
+      var list = new List<string[]>(); IntPtr p; int c;
+      if (!WTSEnumerateProcessesW(IntPtr.Zero, 0, 1, out p, out c)) throw new System.ComponentModel.Win32Exception();
+      try {
+        int size = Marshal.SizeOf(typeof(Info));
+        for (int i = 0; i < c; i++) {
+          var x = (Info)Marshal.PtrToStructure(new IntPtr(p.ToInt64() + (long)i * size), typeof(Info));
+          string sid = "";
+          if (x.Sid != IntPtr.Zero) { try { sid = new System.Security.Principal.SecurityIdentifier(x.Sid).Value; } catch { } }
+          list.Add(new[] { x.Pid.ToString(), x.Session.ToString(), Marshal.PtrToStringUni(x.Name) ?? "", sid });
+        }
+      } finally { WTSFreeMemory(p); }
+      return list;
+    }
+  }
+}
+"@
+            } catch { if (-not ('InstalaceProgramu.ProcessOwners' -as [type])) { throw } }   # souběžně ho mohla přidat jiná úloha
+        }
+        $want = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($x in $Names) { [void]$want.Add("$x.exe") }
+        return @(foreach ($r in [InstalaceProgramu.ProcessOwners]::Get()) {
+                if ($want.Contains($r[2])) { [pscustomobject]@{ Pid = [int]$r[0]; Session = [int]$r[1]; Name = [IO.Path]::GetFileNameWithoutExtension($r[2]); Sid = $r[3] } }
+            })
+    }
+    catch {
+        $filter = ($Names | ForEach-Object { "Name='$_.exe'" }) -join ' OR '
+        return @(foreach ($p in @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue)) {
+                $s = try { [string](Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop).Sid } catch { '' }
+                [pscustomobject]@{ Pid = [int]$p.ProcessId; Session = [int]$p.SessionId; Name = [IO.Path]::GetFileNameWithoutExtension([string]$p.Name); Sid = $s }
+            })
+    }
+}
+
 function Get-IpLoggedOnUser {
     <#
     .SYNOPSIS
@@ -344,15 +397,13 @@ function Get-IpLoggedOnUser {
     #>
     try {
         $sessionId = (Get-Process -Id $PID).SessionId
-        $explorers = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)
-        $pick = @($explorers | Where-Object { $_.SessionId -eq $sessionId }) + @($explorers) | Select-Object -First 1
+        $explorers = @(Get-IpProcessOwners -Names 'explorer' | Where-Object Sid)
+        $pick = @($explorers | Where-Object { $_.Session -eq $sessionId }) + @($explorers) | Select-Object -First 1
         if (-not $pick) { return $null }
-        $o = Invoke-CimMethod -InputObject $pick -MethodName GetOwner -ErrorAction Stop
-        if (-not $o.User) { return $null }
-        $name = if ($o.Domain) { "$($o.Domain)\$($o.User)" } else { $o.User }
-        $sid = (New-Object Security.Principal.NTAccount($name)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $sid = [string]$pick.Sid
+        $name = (New-Object Security.Principal.SecurityIdentifier $sid).Translate([Security.Principal.NTAccount]).Value
         $profPath = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
-        return [pscustomobject]@{ Name = $name; Short = $o.User; Sid = $sid; ProfilePath = $profPath }
+        return [pscustomobject]@{ Name = $name; Short = ($name -split '\\')[-1]; Sid = $sid; ProfilePath = $profPath }
     }
     catch { return $null }
 }
@@ -420,5 +471,5 @@ Export-ModuleMember -Function @(
     'Get-IpVersion', 'Get-IpRepoUrl', 'Get-IpNasOverride', 'Set-IpNasOverride',
     'Get-IpValue', 'Read-IpJson', 'Get-IpSettings', 'Test-IpAdmin', 'Assert-IpTrustedDirectory', 'Initialize-IpSecureDirectory', 'New-IpWorkFolder', 'Clear-IpOldFiles',
     'Send-IpEvent', 'Write-IpLog', 'Get-IpLogFile', 'Write-IpAudit', 'ConvertTo-IpVersion', 'Compare-IpVersion',
-    'ConvertTo-IpUncPath', 'Get-IpLoggedOnUser', 'Invoke-IpAsUser', 'Get-IpUninstallEntries'
+    'ConvertTo-IpUncPath', 'Get-IpLoggedOnUser', 'Get-IpProcessOwners', 'Invoke-IpAsUser', 'Get-IpUninstallEntries'
 )
