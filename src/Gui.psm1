@@ -75,10 +75,11 @@ function New-IpButton { param([string] $Text, [string] $Style = 'Btn', $Tag = $n
 }
 function New-IpStateIcon { param([string] $State, [double] $Size = 26)
     $map = @{ ok = @('✓', $script:Col.Ok, $script:Col.OkSoft); warn = @('!', $script:Col.Warn, $script:Col.WarnSoft); err = @('✕', $script:Col.Err, $script:Col.ErrSoft)
-        run = @('…', $script:Col.Accent, $script:Col.AccentSoft); info = @('i', $script:Col.Accent, $script:Col.AccentSoft); na = @('–', $script:Col.Muted, $script:Col.Surface2) }
+        run = @('…', $script:Col.Accent, $script:Col.AccentSoft); info = @('i', $script:Col.Accent, $script:Col.AccentSoft); na = @('–', $script:Col.Muted, $script:Col.Surface2); skip = @('✓', $script:Col.Muted, $script:Col.Surface2); wait = @('', $script:Col.Muted, $script:Col.Surface) }
     $m = $map[$State]; if (-not $m) { $m = $map['na'] }
     $t = New-IpText $m[0] ($Size * 0.5) 'Bold' $m[1]; $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'
     $b = New-IpBorder -Child $t -Bg $m[2] -Radius ($Size / 2); $b.Width = $Size; $b.Height = $Size; $b.VerticalAlignment = 'Top'
+    if ($State -eq 'wait') { $b.BorderBrush = Get-IpBrush $script:Col.Line; $b.BorderThickness = '2' }
     return $b
 }
 function Get-IpPlural { param([int] $N, [string] $One, [string] $Few, [string] $Many)
@@ -93,18 +94,45 @@ function Write-IpUiError { param($Err)
     $msg = if ($Err -is [Management.Automation.ErrorRecord]) { "$($Err.Exception.Message) ($($Err.InvocationInfo.PositionMessage -replace '\s+', ' '))" } else { "$Err" }
     try { Write-IpLog -Settings $script:S.Settings -Level Error -Message "Chyba okna: $msg" } catch { }
     $short = ($msg -split ' \(At ')[0]
-    try { Show-IpToast ('Nastala chyba, okno pokračuje dál: ' + $short) } catch { }
+    try { Show-IpToast ('Nastala chyba, okno pokračuje dál: ' + $short + ' (podrobnosti v logu)') -Seconds 15 } catch { }
 }
 
 $script:ToastTimer = $null
-function Show-IpToast { param([string] $Text)
-    $script:C.ToastText.Text = $Text; $script:C.Toast.Visibility = 'Visible'
+$script:ToastPopup = $null
+function Get-IpTopWindow {
+    # Otevřené doplňkové okno (je modální a hlavní okno zakrývá), jinak $null.
+    foreach ($x in @($script:S.StatusWin, $script:S.NasWin, $script:S.ManualWin, $script:S.L.Win, $script:S.B.Win, $script:S.K.Win)) { if ($x -and $x.IsVisible) { return $x } }
+    return $null
+}
+function Hide-IpToast {
+    $script:C.Toast.Visibility = 'Collapsed'
+    if ($script:ToastPopup) { $script:ToastPopup.IsOpen = $false }
+    if ($script:ToastTimer) { $script:ToastTimer.Stop() }
+}
+function Show-IpToast { param([string] $Text, [double] $Seconds = 0)
+    Hide-IpToast
+    $top = if ($env:IP_SNAP_DIR -and -not $env:IP_TOAST_TEST) { $null } else { Get-IpTopWindow }
+    if ($top) {
+        if (-not $script:ToastPopup) {
+            $tx = New-IpText '' 13.5 'Normal' '#FFFFFF' -Wrap
+            $bd = New-IpBorder -Child $tx -Bg '#13232A' -Padding '16,12'; $bd.MaxWidth = 520
+            $pp = New-Object Windows.Controls.Primitives.Popup; $pp.Child = $bd; $pp.StaysOpen = $true; $pp.Focusable = $false; $pp.Placement = 'Relative'
+            $script:ToastPopup = $pp
+        }
+        $pp = $script:ToastPopup; $pp.Child.Child.Text = $Text
+        $pp.Child.Measure((New-Object Windows.Size 520, 1000))
+        if (-not [object]::ReferenceEquals($pp.PlacementTarget, $top)) { $top.Add_Closed({ Hide-IpToast }); $top.Add_Deactivated({ if ($script:ToastPopup) { $script:ToastPopup.IsOpen = $false } }) }
+        $pp.PlacementTarget = $top; $pp.HorizontalOffset = 28; $pp.VerticalOffset = [Math]::Max(60, $top.ActualHeight - 100 - $pp.Child.DesiredSize.Height)
+        $pp.IsOpen = $true
+    }
+    else { $script:C.ToastText.Text = $Text; $script:C.Toast.Visibility = 'Visible' }
     if (-not $script:ToastTimer) {
         $script:ToastTimer = New-Object Windows.Threading.DispatcherTimer
-        $script:ToastTimer.Interval = [TimeSpan]::FromSeconds(5)
-        $script:ToastTimer.Add_Tick({ $script:C.Toast.Visibility = 'Collapsed'; $script:ToastTimer.Stop() })
+        $script:ToastTimer.Add_Tick({ Hide-IpToast })
     }
-    $script:ToastTimer.Stop(); $script:ToastTimer.Start()
+    # delší text zůstane déle
+    $script:ToastTimer.Interval = [TimeSpan]::FromSeconds([Math]::Max($Seconds, [Math]::Max(5, 2 + $Text.Length / 15)))
+    $script:ToastTimer.Start()
 }
 
 #endregion
@@ -281,15 +309,16 @@ function Invoke-IpPump {
                 }
                 'item' {
                     $r = $script:S.Run; if ($r) { $e = $r.Entries | Where-Object Id -eq $m.Id | Select-Object -First 1
-                        if ($e) { $e.Status = $m.Status; $e.Msg = $m.Message }; $runDirty = $true }
+                        if ($e) { if ($m.Status -in @('running', 'attn') -and $e.Status -notin @('running', 'attn')) { $e.Started = Get-Date }; $e.Status = $m.Status; $e.Msg = $m.Message }; $runDirty = $true }
                 }
                 'result' {
                     $r = $script:S.Run; $res = $m.Result
                     if ($r) {
                         $e = $r.Entries | Where-Object Id -eq $res.Id | Select-Object -First 1
                         if ($e) {
-                            $e.Status = switch ($res.Result) { 'Success' { 'ok' } 'Reboot' { 'ok' } 'Manual' { 'ok' } 'Skipped' { 'skip' } 'Cancelled' { 'cancel' } default { 'err' } }
-                            $e.Msg = if ($res.Result -eq 'Failed') { $res.Message } else { $res.Message }
+                            $e.Status = switch ($res.Result) { 'Success' { 'ok' } 'Reboot' { 'ok' } 'Manual' { 'todo' } 'Skipped' { 'skip' } 'Cancelled' { 'cancel' } default { 'err' } }
+                            if ($e.Status -eq 'ok' -and [bool](Get-IpValue $res 'Verify' $false)) { $e.Status = 'todo' }
+                            $e.Msg = $res.Message
                             $e.Result = $res
                         }
                         if ($res.Result -eq 'Reboot') { $r.Reboot = $true }
@@ -344,6 +373,13 @@ function Invoke-IpPump {
     if ($langDirty) { Update-IpLangWindow }
     if ($bkDirty -eq 'full') { Update-IpBackupWindow } elseif ($bkDirty -eq 'prog') { Update-IpBkProgress }
     if ($clDirty) { Update-IpCleanupWindow }
+    Update-IpRunClock
+    if ($script:S.RetryIds -and -not $script:S.Checking) {
+        $rid = $script:S.RetryIds; $script:S.RetryIds = $null
+        $its = @(Get-IpAllItems | Where-Object { $rid -contains $_.Id })
+        if ($its.Count) { Start-IpInstall -Only $its }
+        if (-not (Test-IpBusy)) { Update-IpMiddle }
+    }
     # tlačítka v ostatních otevřených oknech (čekala na konec úlohy)
     if ($runDirty -or $bkDirty -eq 'full' -or $clDirty) { Update-IpLangFooter; Update-IpBkFooter; Update-IpClFooter }
 }
@@ -393,7 +429,7 @@ function Update-IpStart {
         }
     } else { $script:S.Health }
     foreach ($c in $checks) {
-        $g = New-Object Windows.Controls.Grid; $g.Margin = '26,14,26,14'
+        $g = New-Object Windows.Controls.Grid; $g.Margin = '26,10,26,10'
         foreach ($w in @('32', '*', 'Auto')) { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $w; $g.ColumnDefinitions.Add($cd) }
         $ic = New-IpStateIcon $c.State; [void]$g.Children.Add($ic)
         $sp = New-IpPanel; [Windows.Controls.Grid]::SetColumn($sp, 1); $sp.Margin = '10,0,10,0'
@@ -460,7 +496,7 @@ function Update-IpBundles {
         if ($active -and (Test-IpBundleChanged)) { [void]$hd.Children.Add((New-IpChip 'upraveno' $script:Col.Warn $script:Col.WarnSoft)) ; $hd.Children[1].Margin = '8,0,0,0' }
         [void]$sp.Children.Add($hd)
         [void]$sp.Children.Add((New-IpText $b.Description 12 'Normal' $script:Col.Muted -Wrap))
-        [void]$sp.Children.Add((New-IpText ("$ok $(Get-IpPlural $ok 'program' 'programy' 'programů') + povinný základ" + $(if ($miss) { " · $miss nedostupné" } else { '' })) 11.5 'SemiBold' $script:Col.Accent -Margin '0,4,0,0'))
+        [void]$sp.Children.Add((New-IpText ("$ok $(Get-IpPlural $ok 'program' 'programy' 'programů') + povinný základ" + $(if ($miss) { " · $miss nedostupné" } else { '' })) 11.5 'SemiBold' $script:Col.Accent -Wrap -Margin '0,4,0,0'))
         $btn = New-IpButton '' 'Btn' $b.Id '0,0,0,8' '10,9'; $btn.Content = $sp; $btn.HorizontalContentAlignment = 'Stretch'; $btn.FontWeight = 'Normal'
         if ($active) { $btn.Background = Get-IpBrush $script:Col.AccentSoft; $btn.BorderBrush = Get-IpBrush $script:Col.Accent; $btn.BorderThickness = '2' }
         $btn.Add_Click({ param($s, $e) Invoke-IpSafe { Select-IpBundle $s.Tag } })
@@ -482,8 +518,9 @@ function Select-IpBundle { param([string] $Id)
     $add = @($b.Items | Where-Object { (Get-IpPlan $script:S.Catalog.ById[$_]).Ok }); foreach ($i in $add) { [void]$script:S.Sel.Add($i) }
     $script:S.Bundle = $Id
     $miss = @($b.Items).Count - $add.Count
-    Show-IpToast ("Balíček »$($b.Name)«: $($add.Count) $(Get-IpPlural $add.Count 'program' 'programy' 'programů') + povinný základ" + $(if ($miss) { " · $miss teď nedostupné (viz kontrolky)" } else { '' }) + '. Upravit ho můžete vpravo.')
-    Update-IpMain
+    # bez nedostupných programů není co hlásit – výběr je vidět
+    if ($miss) { Show-IpToast ("Balíček »$($b.Name)«: $($add.Count) $(Get-IpPlural $add.Count 'program' 'programy' 'programů') + povinný základ" + $(if ($miss) { " · $miss teď nedostupné (viz kontrolky)" } else { '' }) + '. Upravit ho můžete vpravo.') }
+    Update-IpMainSel
 }
 function Clear-IpSelection {
     $script:S.Sel.Clear(); foreach ($i in $script:S.Catalog.Items | Where-Object Required) { [void]$script:S.Sel.Add($i.Id) }
@@ -516,20 +553,28 @@ function Get-IpSourceChip { param($Item, $Plan)
 
 function Get-IpTags { param($Item, $Plan)
     $sp = New-IpPanel 'Horizontal'
-    [void]$sp.Children.Add((New-IpText $Item.Name 13.5 'SemiBold' $(if ($Plan.Ok) { '' } else { $script:Col.Muted }) -Margin '0,0,8,0'))
-    if ($Item.Required) { [void]$sp.Children.Add((New-IpChip 'POVINNÉ' $script:Col.Accent $script:Col.AccentSoft)) }
+    $nt = New-IpText $Item.Name 13.5 'SemiBold' $(if ($Plan.Ok) { '' } else { $script:Col.Muted }) -Margin '0,0,8,0'; $nt.ToolTip = $Item.Name; [void]$sp.Children.Add($nt)
     if ($Item.Exception) { [void]$sp.Children.Add((New-IpChip 'NEDOPORUČENO' $script:Col.Err $script:Col.ErrSoft 'Skript tento soubor vyloučil. Povoleno ručně jen pro tuto relaci.')) }
     $inter = $Item.Interactive -or $Item.Exception -or ($Plan.Ok -and $Plan.Source -eq 'nas' -and ($Item.NasInteractive -or ($Plan.Candidate -and $Plan.Candidate.Kind -eq 'exe' -and -not (Get-IpValue $Item.Args 'exe' ''))))
     if ($inter) { [void]$sp.Children.Add((New-IpChip 'S OKNEM' $script:Col.Warn $script:Col.WarnSoft 'Instalátor neumí ověřenou tichou instalaci – otevře vlastní okno')) }
     return $sp
 }
 
+function Test-IpNarrow { return ($script:S.Win.ActualWidth -gt 0 -and $script:S.Win.ActualWidth -lt 1450) }
 function Add-IpSelColumns { param($Grid)
-    # Sloupce prostřední tabulky. Poměrné s minimem: dřív pevných 716 px, takže na notebooku (1366 px)
-    # nezbylo místo na název programu. Na širší obrazovce vypadá stejně jako dřív.
-    foreach ($c in @(@('2*', 160), @('0.8*', 95), @('1.1*', 150), @('1.05*', 150), @('1*', 120), @('36', 36))) {
-        $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $c[0]; $cd.MinWidth = $c[1]; $Grid.ColumnDefinitions.Add($cd)
-    }
+    # Pružný je jen název. Víc poměrných sloupců s minimem se v každém řádku rozložilo jinak a na notebooku
+    # (1366 px) přetekly přes okraj – nebyl vidět stav ani křížek.
+    $cols = if (Test-IpNarrow) { @('*', '100', '142', '148', '108', '34') } else { @('*', '112', '165', '165', '130', '36') }
+    foreach ($c in $cols) { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $c; $Grid.ColumnDefinitions.Add($cd) }
+}
+function Set-IpColumns {
+    # Na užším okně ustoupí postranní sloupce prostřední tabulce. Překreslí se jen při přechodu přes hranici.
+    $n = Test-IpNarrow
+    if ($script:S.Narrow -eq $n) { return }
+    $script:S.Narrow = $n
+    $script:C.ColLeft.Width = if ($n) { 220 } else { 250 }; $script:C.ColRight.Width = if ($n) { 340 } else { 380 }
+    $script:C.SelList.Margin = if ($n) { '12,8,12,24' } else { '20,8,20,24' }
+    if ($script:S.Health) { Update-IpMiddle }
 }
 function Confirm-IpVersion { param([string] $Id, [string] $Version)
     # Starší Sophos: upozornit, že výsledek je stejný, jen to trvá déle. Vrací $true = vybrat.
@@ -563,12 +608,12 @@ function New-IpSelRow { param($Item)
     $cands = @(Get-IpCandidates -Index $script:S.Index -ItemId $Item.Id)
     if ($plan.Ok -and $plan.Source -eq 'nas' -and $cands.Count -gt 1 -and -not $Item.Exception) {
         $cb = New-Object Windows.Controls.ComboBox; $cb.Tag = $Item.Id; $cb.IsEnabled = -not (Test-IpBusy); $cb.VerticalAlignment = 'Center'; $cb.Margin = '0,0,12,0'
-        $cb.ToolTip = "Na NAS jsou $($cands.Count) verze tohoto programu. Doporučená je nejnovější."
+        $cb.ToolTip = "Verzí na NAS: $($cands.Count). ★ = doporučená (nejnovější)."
         foreach ($c in $cands) {
             $ci = New-Object Windows.Controls.ComboBoxItem
             $inst = $script:S.Installed[$Item.Id]
-            $ci.Content = $c.Version + $(if ($c.Recommended) { ' · doporučeno' } elseif ($Item.Type -eq 'sophos') { " · starší ($($c.Modified.Year))" } else { '' }) + $(if ($inst -and $inst.Installed -and $inst.Version -and (Compare-IpVersion $inst.Version $c.Version) -eq 0) { ' · na PC' } else { '' })
-            $ci.Tag = $c.Version; [void]$cb.Items.Add($ci)
+            $ci.Content = $c.Version + $(if ($c.Recommended) { ' ★' } elseif ($Item.Type -eq 'sophos') { ' · starší' } else { '' }) + $(if ($inst -and $inst.Installed -and $inst.Version -and (Compare-IpVersion $inst.Version $c.Version) -eq 0) { ' · na PC' } else { '' })
+            $ci.Tag = $c.Version; $ci.ToolTip = "$($c.Rel) · $($c.Modified.ToString('d. M. yyyy'))"; [void]$cb.Items.Add($ci)
             if ($c.Version -eq $plan.Version) { $cb.SelectedItem = $ci }
         }
         $cb.Add_SelectionChanged({ param($s, $e) Invoke-IpSafe { if ($s.SelectedItem) { if (Confirm-IpVersion -Id ([string]$s.Tag) -Version ([string]$s.SelectedItem.Tag)) { $script:S.Ver[$s.Tag] = $s.SelectedItem.Tag }; Update-IpMiddle } } })
@@ -578,7 +623,7 @@ function New-IpSelRow { param($Item)
         # Office: výběr jazyka instalace
         $cb = New-Object Windows.Controls.ComboBox; $cb.Tag = $Item.Id; $cb.IsEnabled = -not (Test-IpBusy); $cb.VerticalAlignment = 'Center'; $cb.Margin = '0,0,12,0'
         $cb.ToolTip = 'Jazyk Office. Podle uživatele = jazyk z okna Jazyk uživatelů, jinak jazyk Windows.'
-        foreach ($l in @([pscustomobject]@{ Id = ''; Name = 'jazyk podle uživatele' }) + @($script:S.Catalog.OfficeLanguages)) {
+        foreach ($l in @([pscustomobject]@{ Id = ''; Name = 'podle uživatele' }) + @($script:S.Catalog.OfficeLanguages)) {
             $ci = New-Object Windows.Controls.ComboBoxItem; $ci.Content = $l.Name; $ci.Tag = $l.Id; [void]$cb.Items.Add($ci)
             if ($l.Id -eq [string]$script:S.OffLang[$Item.Id]) { $cb.SelectedItem = $ci }
         }
@@ -588,7 +633,8 @@ function New-IpSelRow { param($Item)
     elseif (-not $plan.Ok) { $vEl = New-IpText '—' 13 'Normal' $script:Col.Muted }
     elseif ($plan.Source -eq 'winget') { $vEl = New-IpText 'nejnovější z winget' 12.5 'Normal' $script:Col.Muted }
     elseif ($Item.NasNeedsInternet) { $vEl = New-IpText 'online instalátor' 12.5 'Normal' $script:Col.Muted }
-    else { $vEl = New-IpText $plan.Version 12.5 'Normal' '' -Font 'Consolas' }
+    else { $vEl = New-IpText $plan.Version 12.5 'Normal' '' -Font 'Consolas'; $vEl.ToolTip = $plan.Version }
+    if ($vEl -is [Windows.Controls.TextBlock]) { $vEl.TextTrimming = 'CharacterEllipsis'; $vEl.Margin = '0,0,8,0' }
     $vEl.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($vEl, 2); [void]$g.Children.Add($vEl)
 
     # pro koho
@@ -613,14 +659,14 @@ function New-IpSelRow { param($Item)
 
     $stt = Get-IpStatusText $Item
     $sc = @{ miss = @($script:Col.Muted, 'Transparent'); ok = @($script:Col.Ok, $script:Col.OkSoft); upd = @($script:Col.Accent, $script:Col.AccentSoft) }[$stt[0]]
-    $stEl = New-IpChip $stt[1] $sc[0] $sc[1]; [Windows.Controls.Grid]::SetColumn($stEl, 4); [void]$g.Children.Add($stEl)
+    $stEl = New-IpChip (@{ ok = 'Nainstalováno'; upd = 'Na NAS novější'; miss = 'Chybí' }[$stt[0]]) $sc[0] $sc[1] $stt[1]; [Windows.Controls.Grid]::SetColumn($stEl, 4); [void]$g.Children.Add($stEl)
 
     if ($Item.Required) { $rm = New-IpText ([string][char]0xE72E) 14 'Normal' $script:Col.Muted -Font 'Segoe MDL2 Assets'; $rm.ToolTip = 'Povinný program nelze odebrat' }
     else {
         $rm = New-IpButton ([string][char]0xE711) 'Link' $Item.Id; $rm.FontFamily = 'Segoe MDL2 Assets'; $rm.Foreground = Get-IpBrush $script:Col.Muted
         [Windows.Automation.AutomationProperties]::SetName($rm, "Odebrat $($Item.Name)")
         $rm.ToolTip = "Odebrat $($Item.Name) z výběru"; $rm.IsEnabled = -not (Test-IpBusy)
-        $rm.Add_Click({ param($s, $e) Invoke-IpSafe { [void]$script:S.Sel.Remove($s.Tag); Show-IpToast "»$((Get-IpAllItems | Where-Object Id -eq $s.Tag).Name)« odebráno z výběru. Vrátit ho můžete vpravo."; Update-IpMain } })
+        $rm.Add_Click({ param($s, $e) Invoke-IpSafe { [void]$script:S.Sel.Remove($s.Tag); Show-IpToast "»$((Get-IpAllItems | Where-Object Id -eq $s.Tag).Name)« odebráno z výběru. Vrátit ho můžete vpravo."; Update-IpMainSel } })
     }
     $rm.VerticalAlignment = 'Center'; $rm.HorizontalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($rm, 5); [void]$g.Children.Add($rm)
     return $g
@@ -701,15 +747,22 @@ function Update-IpMiddle {
 
     $notes = Get-IpNotes
     if ($notes.Count) {
+        # nejdřív to důležité; sbalení se pamatuje (znovu se otevře, jen když přibude chyba)
+        $sorted = @(foreach ($k1 in 'err', 'warn', 'info', 'na') { foreach ($nt in $notes) { if ($nt[0] -eq $k1) { , $nt } } })
+        $nE = @($sorted | Where-Object { $_[0] -eq 'err' }).Count; $nW = @($sorted | Where-Object { $_[0] -eq 'warn' }).Count; $nI = $sorted.Count - $nE - $nW
+        if ($nE -gt $script:S.NotesErr) { $script:S.NotesOpen = $true }; $script:S.NotesErr = $nE
         $np = New-IpPanel
-        foreach ($nt in $notes) {
+        if ($script:S.NotesOpen) { foreach ($nt in $sorted) {
             $g = New-Object Windows.Controls.Grid; $g.Margin = '0,4,0,4'
             foreach ($w in @('28', '*')) { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $w; $g.ColumnDefinitions.Add($cd) }
             [void]$g.Children.Add((New-IpStateIcon $nt[0] 20)); $t = New-IpText $nt[1] 13 'Normal' '' -Wrap; [Windows.Controls.Grid]::SetColumn($t, 1); [void]$g.Children.Add($t)
             [void]$np.Children.Add($g)
-        }
-        $ex = New-Object Windows.Controls.Expander; $ex.IsExpanded = $true; $ex.Content = $np
-        $ex.Header = New-IpText "Před instalací · $($notes.Count) $(Get-IpPlural $notes.Count 'upozornění' 'upozornění' 'upozornění')" 13.5 'SemiBold'
+        } }
+        $ex = New-Object Windows.Controls.Expander; $ex.IsExpanded = [bool]$script:S.NotesOpen; $ex.Content = $np
+        $cnt = New-Object System.Collections.Generic.List[string]
+        if ($nE) { $cnt.Add("$nE $(Get-IpPlural $nE 'chyba' 'chyby' 'chyb')") }; if ($nW) { $cnt.Add("$nW upozornění") }; if ($nI) { $cnt.Add("$nI $(Get-IpPlural $nI 'informace' 'informace' 'informací')") }
+        $ex.Header = New-IpText "Před instalací · $($cnt -join ' · ')" 13.5 'SemiBold' $(if ($nE) { $script:Col.Err } else { '' })
+        $ex.Add_Expanded({ Invoke-IpSafe { $script:S.NotesOpen = $true; Update-IpMiddle } }); $ex.Add_Collapsed({ $script:S.NotesOpen = $false })
         [void]$p.Children.Add((New-IpBorder -Child $ex -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10 -Padding '12,8' -Margin '0,8,0,4'))
     }
     $hdr = New-Object Windows.Controls.Grid; $hdr.Margin = '14,10,8,2'
@@ -777,7 +830,7 @@ function Get-IpCatName { param($Item)
 
 function Update-IpCatalog {
     $off = $script:C.CatScroll.VerticalOffset
-    $p = $script:C.CatList; $p.Children.Clear()
+    $p = $script:C.CatList; $p.Children.Clear(); $ui = @{ Items = @{}; Cats = New-Object System.Collections.ArrayList }
     $q = $script:S.Query.Trim().ToLowerInvariant(); $busy = Test-IpBusy
     $items = @(Get-IpAllItems | Where-Object { -not $_.Required } | Where-Object {
             ($script:S.Cat -eq 'Všechny kategorie' -or (Get-IpCatName $_) -eq $script:S.Cat) -and
@@ -790,11 +843,13 @@ function Update-IpCatalog {
         $avail = @($arr | Where-Object { (Get-IpPlan $_).Ok }); $sel = @($avail | Where-Object { $script:S.Sel.Contains($_.Id) }).Count
         $h = New-Object Windows.Controls.DockPanel; $h.Margin = '4,14,0,4'
         $acts = New-IpPanel 'Horizontal'; [Windows.Controls.DockPanel]::SetDock($acts, 'Right')
-        $a1 = New-IpButton 'Vybrat vše' 'Link' "$cn|add"; $a1.IsEnabled = -not $busy -and $sel -lt $avail.Count; $a1.FontSize = 12
-        $a2 = New-IpButton 'Odebrat vše' 'Link' "$cn|del"; $a2.IsEnabled = -not $busy -and $sel -gt 0; $a2.FontSize = 12
+        $a1 = New-IpButton 'Vše' 'Link' "$cn|add"; $a1.ToolTip = "Vybrat všechny programy: $cn"; $a1.IsEnabled = -not $busy -and $sel -lt $avail.Count; $a1.FontSize = 12
+        $a2 = New-IpButton 'Nic' 'Link' "$cn|del"; $a2.ToolTip = "Odebrat všechny programy: $cn"; $a2.IsEnabled = -not $busy -and $sel -gt 0; $a2.FontSize = 12
         foreach ($a in $a1, $a2) { $a.Add_Click({ param($s, $e) Invoke-IpSafe { Set-IpCategorySelection $s.Tag } }); [void]$acts.Children.Add($a) }
         [void]$h.Children.Add($acts)
-        $tl = New-IpPanel 'Horizontal'; [void]$tl.Children.Add((New-IpText $cn 13 'SemiBold')); [void]$tl.Children.Add((New-IpText "  $sel z $($avail.Count)" 12 'Normal' $script:Col.Muted)); $tl.VerticalAlignment = 'Center'
+        $ct = New-IpText "  $sel z $($avail.Count)" 12 'Normal' $script:Col.Muted
+        $tl = New-IpPanel 'Horizontal'; [void]$tl.Children.Add((New-IpText $cn 13 'SemiBold')); [void]$tl.Children.Add($ct); $tl.VerticalAlignment = 'Center'
+        [void]$ui.Cats.Add(@{ Text = $ct; A1 = $a1; A2 = $a2; Ids = @($avail | ForEach-Object Id) })
         [void]$h.Children.Add($tl)
         [void]$p.Children.Add($h)
         foreach ($it in $arr) {
@@ -806,20 +861,38 @@ function Update-IpCatalog {
             if ($plan.Ok) { [void]$line.Children.Add((Get-IpSourceChip $it $plan)); [void]$line.Children.Add((New-IpText (Get-IpStatusText $it)[1] 12 'Normal' $script:Col.Muted)) }
             else { [void]$line.Children.Add((New-IpText $plan.Reason 12 'Normal' $script:Col.Err -Wrap)) }
             [void]$cp.Children.Add($line); $cb.Content = $cp
-            $cb.Add_Click({ param($s, $e) Invoke-IpSafe { if ($s.IsChecked) { [void]$script:S.Sel.Add($s.Tag) } else { [void]$script:S.Sel.Remove($s.Tag) }; Update-IpMain } })
+            $cb.Add_Click({ param($s, $e) Invoke-IpSafe { if ($s.IsChecked) { [void]$script:S.Sel.Add($s.Tag) } else { [void]$script:S.Sel.Remove($s.Tag) }; Update-IpMainSel } })
             $bd = New-IpBorder -Child $cb -BorderColor $script:Col.Line2 -Thickness '0,1,0,0' -Padding '6,8' -Bg $(if ($cb.IsChecked) { '#EAF5F6' } else { 'Transparent' })
             [void]$p.Children.Add($bd)
+            $ui.Items[[string]$it.Id] = @{ Cb = $cb; Bd = $bd; Ok = [bool]$plan.Ok }
         }
     }
+    $script:S.CatUi = $ui
     $script:C.CatScroll.ScrollToVerticalOffset($off)
 }
+
+function Update-IpCatalogSel {
+    # Jen zaškrtnutí, podbarvení a počty v hotovém seznamu (zůstane i fokus klávesnice).
+    $ui = $script:S.CatUi; if (-not $ui) { Update-IpCatalog; return }
+    $busy = Test-IpBusy
+    foreach ($id in $ui.Items.Keys) {
+        $x = $ui.Items[$id]; $on = $x.Ok -and $script:S.Sel.Contains($id)
+        if ([bool]$x.Cb.IsChecked -ne $on) { $x.Cb.IsChecked = $on }
+        $bg = Get-IpBrush $(if ($on) { '#EAF5F6' } else { 'Transparent' }); if ($x.Bd.Background -ne $bg) { $x.Bd.Background = $bg }
+    }
+    foreach ($c in $ui.Cats) {
+        $n = @($c.Ids | Where-Object { $script:S.Sel.Contains($_) }).Count
+        $c.Text.Text = "  $n z $($c.Ids.Count)"; $c.A1.IsEnabled = -not $busy -and $n -lt $c.Ids.Count; $c.A2.IsEnabled = -not $busy -and $n -gt 0
+    }
+}
+function Update-IpMainSel { Update-IpBundles; Update-IpMiddle; Update-IpCatalogSel }
 
 function Set-IpCategorySelection { param([string] $Tag)
     $cn, $act = $Tag -split '\|'
     foreach ($it in @(Get-IpAllItems | Where-Object { -not $_.Required -and (Get-IpCatName $_) -eq $cn -and (Get-IpPlan $_).Ok })) {
         if ($act -eq 'add') { [void]$script:S.Sel.Add($it.Id) } else { [void]$script:S.Sel.Remove($it.Id) }
     }
-    Update-IpMain
+    Update-IpMainSel
 }
 
 function Update-IpLeftRightEnabled {
@@ -852,7 +925,7 @@ function Start-IpInstall { param([object[]] $Only)
     foreach ($it in $order) {
         $pe = Get-IpPlan $it
         $entry = $script:S.Run.Entries | Where-Object Id -eq $it.Id | Select-Object -First 1
-        if (-not $entry) { $entry = [pscustomobject]@{ Id = $it.Id; Name = $it.Name; Status = 'wait'; Msg = 'čeká'; Result = $null }; [void]$script:S.Run.Entries.Add($entry) }
+        if (-not $entry) { $entry = [pscustomobject]@{ Id = $it.Id; Name = $it.Name; Status = 'wait'; Msg = 'čeká'; Result = $null; Started = $null }; [void]$script:S.Run.Entries.Add($entry) }
         if ($pe.Ok) { $entry.Status = 'wait'; $entry.Msg = 'čeká'; $entry.Result = $null; $plan.Add($pe) }
         else {
             $entry.Status = 'err'; $entry.Msg = "nedostupné: $($pe.Reason)"
@@ -875,22 +948,35 @@ function Start-IpInstall { param([object[]] $Only)
 function Update-IpRun {
     $r = $script:S.Run
     $script:C.SelScroll.Visibility = 'Collapsed'; $script:C.RunPanel.Visibility = 'Visible'; $script:C.ModePanel.IsEnabled = $false
-    $total = $r.Entries.Count; $done = @($r.Entries | Where-Object { $_.Status -in @('ok', 'skip', 'err', 'cancel') }).Count
-    $script:C.MidTitle.Text = if ($r.Done) { 'Instalace dokončena' } else { 'Probíhá instalace' }
-    $script:C.MidCount.Text = "$done z $total"
+    $total = $r.Entries.Count; $done = @($r.Entries | Where-Object { $_.Status -in @('ok', 'skip', 'err', 'cancel', 'todo') }).Count
+    $unN = @($r.Entries | Where-Object { $_.Status -notin @('ok', 'skip', 'err', 'todo') }).Count
+    $script:C.MidTitle.Text = if (-not $r.Done) { 'Probíhá instalace' } elseif ($unN) { 'Instalace zastavena' } else { 'Instalace dokončena' }
+    $script:C.MidCount.Text = "hotovo $(if ($r.Done) { $total - $unN } else { $done }) z $total"
     $script:C.Prog.Maximum = [Math]::Max(1, $total); $script:C.Prog.Value = $done
     $cur = $r.Entries | Where-Object { $_.Status -in @('running', 'attn') } | Select-Object -First 1
-    $script:C.ProgText.Text = if ($r.Done) { 'Hotovo.' } elseif ($cur) { "($($done + 1)/$total) $($cur.Name): $($cur.Msg)" } else { 'Připravuji…' }
+    $r.ProgBase = if ($r.Done) { $(if ($unN) { 'Zastaveno.' } else { 'Hotovo.' }) } elseif ($cur) { "Právě: $($cur.Name) – $($cur.Msg)" } else { 'Připravuji…' }
+    $r.ClockFrom = if ($cur -and -not $r.Done) { $cur.Started } else { $null }
+    $script:C.ProgText.Text = $r.ProgBase; Update-IpRunClock
 
     $okN = @($r.Entries | Where-Object Status -eq 'ok').Count; $skN = @($r.Entries | Where-Object Status -eq 'skip').Count; $erN = @($r.Entries | Where-Object Status -eq 'err').Count
-    $unN = @($r.Entries | Where-Object { $_.Status -notin @('ok', 'skip', 'err') }).Count
+    $tdN = @($r.Entries | Where-Object Status -eq 'todo').Count; $hsN = @($r.Entries | Where-Object { $_.Status -eq 'skip' -and -not $_.Result }).Count
     if ($r.Done) {
         $sp = $script:C.SummaryPanel; $sp.Children.Clear()
-        $script:C.SummaryBox.Visibility = 'Visible'; $script:C.SummaryBox.Background = Get-IpBrush $(if ($erN -or $unN) { $script:Col.WarnSoft } else { $script:Col.OkSoft })
-        [void]$sp.Children.Add((New-IpText $(if ($erN) { "Hotovo, $erN $(Get-IpPlural $erN 'položka vyžaduje' 'položky vyžadují' 'položek vyžaduje') pozornost" } elseif ($unN) { "Zastaveno, nenainstalováno: $unN" } else { 'Hotovo, vše nainstalováno' }) 16 'Bold'))
-        [void]$sp.Children.Add((New-IpText "$okN nainstalováno · $skN přeskočeno · $erN chyb" 13 'Normal' '' -Margin '0,4,0,0'))
-        if ($r.Reboot) { [void]$sp.Children.Add((New-IpText 'Některé programy vyžadují restart. Restartujte počítač, až dokončíte práci.' 13 'SemiBold' $script:Col.Warn -Wrap -Margin '0,4,0,0')) }
+        $script:C.SummaryBox.Visibility = 'Visible'; $script:C.SummaryBox.Background = Get-IpBrush $(if ($erN -or $unN -or $tdN -or $hsN) { $script:Col.WarnSoft } else { $script:Col.OkSoft })
+        [void]$sp.Children.Add((New-IpText $(if ($erN) { "Hotovo, $erN $(Get-IpPlural $erN 'položka vyžaduje' 'položky vyžadují' 'položek vyžaduje') pozornost" } elseif ($unN) { "Zastaveno, nenainstalováno: $unN" } elseif ($tdN) { "Hotovo, $tdN $(Get-IpPlural $tdN 'položku' 'položky' 'položek') dokončete ručně" } elseif ($hsN) { "Hotovo, nenainstalováno: $hsN (přeskočeno ručně)" } elseif ($r.Reboot) { 'Hotovo, vše nainstalováno – restartujte počítač' } else { 'Hotovo, vše nainstalováno' }) 16 'Bold'))
+        $parts = New-Object System.Collections.Generic.List[string]; $parts.Add("$okN nainstalováno")
+        if ($skN) { $parts.Add("$skN přeskočeno") }; if ($tdN) { $parts.Add("$tdN dokončit ručně") }; if ($unN) { $parts.Add("$unN neprovedeno") }; if ($erN) { $parts.Add("$erN $(Get-IpPlural $erN 'chyba' 'chyby' 'chyb')") }
+        [void]$sp.Children.Add((New-IpText ($parts -join ' · ') 13 'Normal' '' -Margin '0,4,0,0'))
+        if ($r.Reboot) { [void]$sp.Children.Add((New-IpText ("Restart vyžadují: " + ((@($r.Entries | Where-Object { $_.Result -and $_.Result.Result -eq 'Reboot' } | ForEach-Object Name)) -join ', ') + '. Restartujte počítač, až dokončíte práci.') 13 'SemiBold' $script:Col.Warn -Wrap -Margin '0,4,0,0')) }
         [void]$sp.Children.Add((New-IpText "Log: $(Get-IpLogFile)" 12 'Normal' $script:Col.Muted -Wrap -Margin '0,4,0,0'))
+        # jedno tlačítko pro vše, co se nepovedlo nebo nestihlo
+        $again = @($r.Entries | Where-Object { $_.Status -notin @('ok', 'skip', 'todo') })
+        if ($again.Count) {
+            $ra = New-IpButton $(if ($script:S.RetryIds) { 'Ověřuji NAS a internet…' } else { "Zkusit znovu $(if ($erN -and $unN) { 'neúspěšné a neprovedené' } elseif ($erN) { 'neúspěšné' } else { 'neprovedené' }) ($($again.Count))" }) 'Primary' $null '0,10,0,0' '14,6'
+            $ra.HorizontalAlignment = 'Left'; $ra.IsEnabled = -not $script:S.RetryIds
+            $ra.Add_Click({ Invoke-IpSafe { Start-IpRetry @($script:S.Run.Entries | Where-Object { $_.Status -notin @('ok', 'skip', 'todo') } | ForEach-Object Id) } })
+            [void]$sp.Children.Add($ra)
+        }
     }
     else { $script:C.SummaryBox.Visibility = 'Collapsed' }
 
@@ -912,10 +998,10 @@ function Update-IpRun {
         [void]$card.Children.Add((New-IpText 'CO ZKONTROLOVAT' 11 'SemiBold' $script:Col.Muted -Margin '0,8,0,2'))
         $n = 0; foreach ($c in @($pr.Check)) { $n++; [void]$card.Children.Add((New-IpText "$n. $c" 13 'Normal' '' -Wrap)) }
         $acts = New-IpPanel 'Horizontal' '0,10,0,0'
-        $b1 = New-IpButton 'Zkusit znovu' 'Primary' $e.Id '0,0,8,0' '12,5'; $b1.IsEnabled = $r.Done
-        $b1.Add_Click({ param($s, $ev) Invoke-IpSafe { $it = Get-IpAllItems | Where-Object Id -eq $s.Tag; if (-not $it) { Show-IpToast 'Položka už není v nabídce.'; return }; Start-IpInstall -Only @($it) } })
+        $b1 = New-IpButton 'Zkusit znovu' 'Primary' $e.Id '0,0,8,0' '12,5'; $b1.IsEnabled = $r.Done -and -not $script:S.RetryIds
+        $b1.Add_Click({ param($s, $ev) Invoke-IpSafe { Start-IpRetry @([string]$s.Tag) } })
         $b2 = New-IpButton 'Přeskočit' 'Btn' $e.Id '0,0,8,0' '12,5'; $b2.IsEnabled = $r.Done
-        $b2.Add_Click({ param($s, $ev) Invoke-IpSafe { $x = $script:S.Run.Entries | Where-Object Id -eq $s.Tag; $x.Status = 'skip'; $x.Msg = 'přeskočeno uživatelem'; $x.Result = $null; Write-IpLog -Settings $script:S.Settings -Message "$($x.Name) | PŘESKOČENO uživatelem"; Update-IpRun } })
+        $b2.Add_Click({ param($s, $ev) Invoke-IpSafe { $x = $script:S.Run.Entries | Where-Object Id -eq $s.Tag; $x.Status = 'skip'; $x.Msg = 'přeskočeno ručně – nenainstalováno'; $x.Result = $null; Write-IpLog -Settings $script:S.Settings -Message "$($x.Name) | PŘESKOČENO ručně"; Update-IpRun } })
         [void]$acts.Children.Add($b1); [void]$acts.Children.Add($b2)
         if ($pr.PSObject.Properties['Key'] -and $pr.Key) { $b3 = New-IpButton 'Návod' 'Btn' $pr.Key '' '12,5'; $b3.Add_Click({ param($s, $ev) Invoke-IpSafe { Show-IpStatusWindow -Key $s.Tag } }); [void]$acts.Children.Add($b3) }
         [void]$card.Children.Add($acts)
@@ -925,19 +1011,42 @@ function Update-IpRun {
     foreach ($e in $r.Entries) {
         $g = New-Object Windows.Controls.Grid; $g.Margin = '0,6,0,6'
         foreach ($w in @('30', '*')) { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $w; $g.ColumnDefinitions.Add($cd) }
-        $ic = switch ($e.Status) { 'ok' { 'ok' } 'err' { 'err' } 'running' { 'run' } 'attn' { 'warn' } default { 'na' } }
+        $ic = switch ($e.Status) { 'ok' { 'ok' } 'err' { 'err' } 'running' { 'run' } 'attn' { 'warn' } 'todo' { 'warn' } 'skip' { 'skip' } 'wait' { 'wait' } default { 'na' } }
         [void]$g.Children.Add((New-IpStateIcon $ic 22))
         $sp = New-IpPanel; [Windows.Controls.Grid]::SetColumn($sp, 1)
         [void]$sp.Children.Add((New-IpText $e.Name 13.5 'SemiBold')); [void]$sp.Children.Add((New-IpText $e.Msg 12.5 'Normal' $script:Col.Muted -Wrap))
         [void]$g.Children.Add($sp)
-        [void]$rl.Children.Add($g); [void]$rl.Children.Add((New-IpBorder -BorderColor $script:Col.Line2 -Thickness '0,1,0,0'))
+        $isCur = $cur -and -not $r.Done -and [object]::ReferenceEquals($cur, $e)
+        $rw = if ($isCur) { New-IpBorder -Child $g -Bg $script:Col.AccentSoft -Radius 6 -Padding '6,0' } else { $g }
+        [void]$rl.Children.Add($rw); [void]$rl.Children.Add((New-IpBorder -BorderColor $script:Col.Line2 -Thickness '0,1,0,0'))
+        # na právě instalovaný program odrolovat jen jednou (ne při každém hlášení)
+        if ($isCur -and $r.Shown -ne $e.Id) { $r.Shown = $e.Id; $script:RunRow = $rw; [void]$rw.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Loaded, [Action] { if ($script:RunRow) { $script:RunRow.BringIntoView() } }) }
     }
     $script:C.BtnInstall.Visibility = 'Collapsed'
     $script:C.BtnCancel.Visibility = if ($r.Done) { 'Collapsed' } else { 'Visible' }
+    $stop = [bool]$r.State['Cancel']; $script:C.BtnCancel.IsEnabled = -not $stop; $script:C.BtnCancel.Content = if ($stop) { "Zastaví se po: $(if ($cur) { $cur.Name } else { 'aktuální položce' })" } else { 'Zastavit po aktuální položce' }
     $script:C.BtnNew.Visibility = if ($r.Done) { 'Visible' } else { 'Collapsed' }
     $script:C.BtnLog.Visibility = 'Visible'
     $script:C.BtnClear.IsEnabled = $false
-    $script:C.SumText.Text = if ($r.Done) { 'Výběr můžete upravit a spustit znovu tlačítkem Nová instalace.' } else { 'Instalace běží na pozadí – okno můžete nechat otevřené.' }
+    $script:C.SumText.Text = if ($r.Done) { 'Výběr můžete upravit a spustit znovu tlačítkem Nová instalace.' } else { 'Instalace běží. Aplikaci nezavírejte – další programy by se nespustily.' }
+}
+
+function Update-IpRunClock {
+    # Jak dlouho běží aktuální program – mění jen jeden text, nic nepřekresluje.
+    $r = $script:S.Run; if (-not $r -or $r.Done -or -not $r.ClockFrom) { return }
+    $t = (Get-Date) - $r.ClockFrom; $x = "$($r.ProgBase) · běží {0}:{1:00}" -f [int][Math]::Floor($t.TotalMinutes), $t.Seconds
+    if ($script:C.ProgText.Text -ne $x) { $script:C.ProgText.Text = $x }
+}
+
+function Start-IpRetry { param([string[]] $Ids)
+    # Opakování: nejdřív čerstvá kontrola NAS a internetu (jinak by opravený NAS selhal podle starého stavu), pak instalace.
+    if (Test-IpBusy) { return }
+    if ($script:S.RetryIds) { return }
+    $ok = @(Get-IpAllItems | Where-Object { $Ids -contains $_.Id } | ForEach-Object Id)
+    if (-not $ok.Count) { Show-IpToast 'Položka už není v nabídce.'; return }
+    $script:S.RetryIds = $ok
+    Start-IpHealthCheck -Rescan $false
+    Update-IpMiddle
 }
 
 #endregion
@@ -1266,7 +1375,7 @@ function Remove-IpSelectedProfiles {
     $targets = @($users | ForEach-Object { @{ Sid = $_.Sid; DeleteAccount = $c.DeleteAccount } })
     foreach ($u in $users) { [void]$L.Pending.Remove($u.Sid) }   # mazanému uživateli jazyk nenastavovat
     $L.ThenSave = [bool]$ThenSave -and ($L.Pending.Count -gt 0 -or @($L.MachineSel.Values | Where-Object { $_ }).Count -gt 0)
-    $L.Log.Clear(); $L.Done = $null; $L.Busy = $true
+    $L.Log.Clear(); $L.Done = $null; $L.Scroll = $null; $L.Busy = $true
     Write-IpLog -Settings $script:S.Settings -Level Warning -Message ("Profily – mažu: " + (($users | ForEach-Object Name) -join ', ') + $(if ($c.DeleteAccount) { ' (i místní účty)' } else { '' }))
     if ($mode -eq 'admin') {
         $protect = @($L.SelfSid) + @($(if ($script:S.User) { $script:S.User.Sid }))
@@ -1305,6 +1414,11 @@ function Show-IpLanguageWindow {
             $L = $script:S.L; $L.Win = $null
             if (-not $L.Busy) { $L.Pending = @{}; $L.MachineSel = @{ SystemLocale = ''; TimeZone = '' }; $L.Extra = [ordered]@{}; $L.Found = @(); $L.Done = $null; $L.Log.Clear(); $L.Del.Clear() }
         })
+    $w.Add_Closing({ param($s, $e)
+            $L = $script:S.L
+            if ($L.Busy -or -not ($L.Pending.Count -or $L.Del.Count -or @($L.MachineSel.Values | Where-Object { $_ }).Count)) { return }
+            $a = try { Show-IpBkConfirm -Title 'Zahodit neuložené změny?' -Lines @('Nastavení jazyka nebo výběr profilů ke smazání není uložený. Zavřením okna se ztratí.') -Buttons @(, @('go', 'Zahodit změny', 'Danger')) -Owner $s -WindowTitle 'Jazyk uživatelů' } catch { 'go' }
+            if (-not $a) { $e.Cancel = $true } })
     Set-IpOffscreen $w
     $L.Win = $w
     if (-not $L.Loading) { Start-IpLangLoad }
@@ -1376,7 +1490,7 @@ function Save-IpLanguage {
     $machine = if ($mode -eq 'self') { @{ SystemLocale = ''; TimeZone = '' } } else { @{ SystemLocale = $L.MachineSel.SystemLocale; TimeZone = $L.MachineSel.TimeZone } }
     if (-not $changes.Count -and -not ($machine.SystemLocale -or $machine.TimeZone)) { return }
     if ($KeepLog) { $L.PrevDone = $L.Done } else { $L.Log.Clear() }
-    $L.Done = $null; $L.Busy = $true
+    $L.Done = $null; $L.Scroll = $null; $L.Busy = $true
     Write-IpLog -Settings $script:S.Settings -Message ('Jazyk – ukládám: ' + (($changes | ForEach-Object { "$($_.Account)=$(if ($_.Language) { $_.Language } else { 'zrušit' })" }) -join ', ') + " · části: $($parts -join ',')" + $(if ($mode -ne 'admin') { ' · přes systémovou úlohu' } else { '' }))
     # Jako správce provede změny okno samo, bez práv správce systémová úloha (ta si účty ověří sama).
     $job = if ($mode -eq 'admin') { $script:LangSaveJob } else { $script:LangBrokerJob }
@@ -1488,6 +1602,29 @@ function Update-IpLangWindow {
         [void]$d.Children.Add((New-IpText "Počítač $($mi.Computer) · $dom · jazyky Windows na PC: $(@($mi.UiLanguages) -join ', ')" 12.5 'Normal' $script:Col.Muted -Wrap -Margin '0,2,0,12'))
     }
     else { [void]$d.Children.Add((New-IpText "Počítač $([Environment]::MachineName)" 12.5 'Normal' $script:Col.Muted -Margin '0,2,0,12')) }
+    # průběh a výsledek
+    if ($L.Log.Count -or $L.Done) {
+        [void]$d.Children.Add((New-IpText $(if ($L.Busy) { 'Probíhá nastavení' } else { 'Výsledek' }) 16 'Bold' -Margin '0,0,0,6'))
+        $rp = New-IpPanel -Margin '14,10,14,10'
+        if ($L.Done) {
+            foreach ($r in @($L.Done.Results)) {
+                $ic = switch ($r.State) { 'ok' { 'ok' } 'later' { 'info' } 'warn' { 'warn' } 'err' { 'err' } default { 'na' } }
+                $h = New-IpPanel 'Horizontal' '0,0,0,6'; [void]$h.Children.Add((New-IpStateIcon $ic 20))
+                $who = if ($r.Sid -eq 'default') { 'Noví uživatelé' } elseif ($r.Account) { $r.Account } else { 'Váš účet' }
+                $lname = if ($r.Language) { Get-IpLangName $r.Language } else { '' }
+                [void]$h.Children.Add((New-IpText "$who$(if ($lname) { " – $lname" }): $($r.Message)" 13.5 'Normal' '' -Wrap -Margin '8,1,0,0'))
+                [void]$rp.Children.Add($h)
+            }
+            if ($L.Done.Relogon) { [void]$rp.Children.Add((New-IpText 'Jazyk Windows se změní po odhlášení a novém přihlášení uživatele.' 13 'SemiBold' $script:Col.Warn -Wrap -Margin '0,6,0,0')) }
+            if ($L.Done.Reboot) { [void]$rp.Children.Add((New-IpText 'Některé změny se projeví až po restartu počítače.' 13 'SemiBold' $script:Col.Warn -Wrap -Margin '0,4,0,0')) }
+        }
+        foreach ($x in @($L.Log | Select-Object -Last 40)) {
+            $col = switch ($x.Level) { 'Error' { $script:Col.Err } 'Warning' { $script:Col.Warn } 'Success' { $script:Col.Ok } default { $script:Col.Muted } }
+            [void]$rp.Children.Add((New-IpText $x.Message 12.5 'Normal' $col -Wrap -Margin '0,2,0,0'))
+        }
+        [void]$d.Children.Add((New-IpBorder -Child $rp -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10 -Margin '0,0,0,16'))
+    }
+
     [void]$d.Children.Add((New-IpBorder -Child (New-IpText 'Vyberte uživateli jazyk. Podle něj se nastaví klávesnice, jazyk Windows a formáty (datum, čísla, měna) a ve stejném jazyce se instalují programy z internetu (winget, Office). Přihlášenému uživateli se nastaví hned – jazyk Windows se změní po odhlášení. Ostatním při příštím přihlášení. Nastavení se použije jednou, pak si ho uživatel může změnit sám.' 13 'Normal' '' -Wrap) -Bg $script:Col.Surface2 -BorderColor $script:Col.Line2 -Thickness '1' -Radius 8 -Padding '12,10' -Margin '0,0,0,10'))
     if ($mode -eq 'self') { [void]$d.Children.Add((New-IpBorder -Child (New-IpText 'Bez práv správce můžete nastavit jen svůj účet (provede to systémová úloha, bez hesla). Ostatním uživatelům a celému počítači nastaví jazyk IT – aplikace spuštěná jako správce.' 13 'Normal' $script:Col.Warn -Wrap) -Bg $script:Col.WarnSoft -Radius 8 -Padding '12,10' -Margin '0,0,0,10')) }
     if ($mode -eq 'broker') { [void]$d.Children.Add((New-IpText 'Změny provede systémová úloha – heslo správce není potřeba.' 12.5 'Normal' $script:Col.Muted -Wrap -Margin '0,0,0,10')) }
@@ -1625,29 +1762,6 @@ function Update-IpLangWindow {
             & $addRow 'Jazykové balíčky Windows' "Na PC: $(@($mi.UiLanguages) -join ', ')" $lp
             [void]$d.Children.Add((New-IpBorder -Child $mg -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10))
         }
-    }
-
-    # průběh a výsledek
-    if ($L.Log.Count -or $L.Done) {
-        [void]$d.Children.Add((New-IpText $(if ($L.Busy) { 'Probíhá nastavení' } else { 'Výsledek' }) 16 'Bold' -Margin '0,22,0,6'))
-        $rp = New-IpPanel -Margin '14,10,14,10'
-        if ($L.Done) {
-            foreach ($r in @($L.Done.Results)) {
-                $ic = switch ($r.State) { 'ok' { 'ok' } 'later' { 'info' } 'warn' { 'warn' } 'err' { 'err' } default { 'na' } }
-                $h = New-IpPanel 'Horizontal' '0,0,0,6'; [void]$h.Children.Add((New-IpStateIcon $ic 20))
-                $who = if ($r.Sid -eq 'default') { 'Noví uživatelé' } elseif ($r.Account) { $r.Account } else { 'Váš účet' }
-                $lname = if ($r.Language) { Get-IpLangName $r.Language } else { '' }
-                [void]$h.Children.Add((New-IpText "$who$(if ($lname) { " – $lname" }): $($r.Message)" 13.5 'Normal' '' -Wrap -Margin '8,1,0,0'))
-                [void]$rp.Children.Add($h)
-            }
-            if ($L.Done.Relogon) { [void]$rp.Children.Add((New-IpText 'Jazyk Windows se změní po odhlášení a novém přihlášení uživatele.' 13 'SemiBold' $script:Col.Warn -Wrap -Margin '0,6,0,0')) }
-            if ($L.Done.Reboot) { [void]$rp.Children.Add((New-IpText 'Některé změny se projeví až po restartu počítače.' 13 'SemiBold' $script:Col.Warn -Wrap -Margin '0,4,0,0')) }
-        }
-        foreach ($x in @($L.Log | Select-Object -Last 40)) {
-            $col = switch ($x.Level) { 'Error' { $script:Col.Err } 'Warning' { $script:Col.Warn } 'Success' { $script:Col.Ok } default { $script:Col.Muted } }
-            [void]$rp.Children.Add((New-IpText $x.Message 12.5 'Normal' $col -Wrap -Margin '0,2,0,0'))
-        }
-        [void]$d.Children.Add((New-IpBorder -Child $rp -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10))
     }
 
     # spodní lišta
@@ -1946,7 +2060,7 @@ function Add-IpBkProgressBlock { param($Panel)
     # Průběh a výsledek (záloha i obnova).
     $B = $script:S.B
     if (-not ($B.Busy -or $B.Done -or $B.Log.Count)) { return }
-    [void]$Panel.Children.Add((New-IpText $(if ($B.Busy) { if ($B.Op -eq 'backup') { 'Probíhá záloha' } else { 'Probíhá obnova' } } else { 'Výsledek' }) 16 'Bold' -Margin '0,22,0,6'))
+    [void]$Panel.Children.Add((New-IpText $(if ($B.Busy) { if ($B.Op -eq 'backup') { 'Probíhá záloha' } else { 'Probíhá obnova' } } else { 'Výsledek' }) 16 'Bold' -Margin '0,0,0,6'))
     $rp = New-IpPanel -Margin '14,12,14,12'
     if ($B.Busy) {
         $pt = New-IpText 'Připravuji…' 12.5 'Normal' $script:Col.Muted -Wrap -Margin '0,0,0,6'
@@ -1964,6 +2078,7 @@ function Add-IpBkProgressBlock { param($Panel)
         [void]$h.Children.Add($tp); [void]$rp.Children.Add($h)
     }
     if ($B.Done) {
+        foreach ($x in @($B.Done.Results | Where-Object { $_.Result -eq 'err' -and -not $_.Id })) { [void]$rp.Children.Add((New-IpText "Nedokončeno: $($x.Message)" 13 'SemiBold' $script:Col.Err -Wrap)) }
         $bad = @($B.Done.Results | Where-Object { $_.Result -eq 'err' }).Count
         $warn = @($B.Done.Results | Where-Object { $_.Result -in @('warn', 'cancel') }).Count
         $msg = if ($bad) { "$bad $(Get-IpPlural $bad 'položka selhala' 'položky selhaly' 'položek selhalo') – podrobnosti výše a v logu." } elseif ($warn) { 'Hotovo s upozorněním – podrobnosti výše.' } else { 'Hotovo.' }
@@ -1984,7 +2099,7 @@ function Add-IpBkProgressBlock { param($Panel)
         }
         $ex.Content = $lp; [void]$rp.Children.Add($ex)
     }
-    [void]$Panel.Children.Add((New-IpBorder -Child $rp -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10))
+    [void]$Panel.Children.Add((New-IpBorder -Child $rp -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10 -Margin '0,0,0,16'))
 }
 
 function Add-IpBkBackupTab { param($d)
@@ -2257,8 +2372,8 @@ function Update-IpBackupWindow {
         [void]$seg.Children.Add($rb)
     }
     [void]$d.Children.Add($seg)
-    if ($B.Tab -eq 'backup') { Add-IpBkBackupTab $d } else { Add-IpBkRestoreTab $d }
     Add-IpBkProgressBlock $d
+    if ($B.Tab -eq 'backup') { Add-IpBkBackupTab $d } else { Add-IpBkRestoreTab $d }
 
     $grid = New-Object Windows.Controls.Grid
     foreach ($h in @('*', 'Auto')) { $rd = New-Object Windows.Controls.RowDefinition; $rd.Height = $h; $grid.RowDefinitions.Add($rd) }
@@ -2283,7 +2398,7 @@ function Update-IpBackupWindow {
 
 function Start-IpBkRunCommon { param([string] $Op, [object[]] $Steps)
     $B = $script:S.B
-    $B.Busy = $true; $B.Op = $Op; $B.Log.Clear(); $B.Done = $null; $B.Prog = $null
+    $B.Scroll = $null; $B.Busy = $true; $B.Op = $Op; $B.Log.Clear(); $B.Done = $null; $B.Prog = $null
     $B.ItemState = [ordered]@{}; foreach ($s in $Steps) { $B.ItemState[[string]$s[0]] = @('na', [string]$s[1], 'čeká') }
     $B.State = [hashtable]::Synchronized(@{ Cancel = $false })
 }
@@ -2583,6 +2698,31 @@ function New-IpClRow { param($Item)
     return (New-IpBorder -Child $g -BorderColor $script:Col.Line2 -Thickness '0,1,0,0' -Bg $bg)
 }
 
+function New-IpClGroupBody { param([string] $GroupId)
+    $K = $script:S.K; $can = $script:S.IsAdmin -and -not $K.Busy -and -not $K.Loading
+    $gr = @($K.Data.Groups | Where-Object Id -eq $GroupId)[0]; $list = @(Get-IpClItems | Where-Object Group -eq $GroupId)
+    $bp = New-IpPanel -Margin '0,8,0,0'
+    [void]$bp.Children.Add((New-IpBkNote $gr.Hint $(if ($gr.Risk) { 'err' } else { 'info' })))
+    if ($list.Count) {
+        $tbl = New-IpPanel
+        if ($gr.Id -in @('bloat', 'other')) {
+            $free = @($list | Where-Object { -not $_.Blocked }); $on = @($free | Where-Object { $K.Sel.Contains($_.Id) }).Count
+            $ca = New-Object Windows.Controls.CheckBox; $ca.Tag = $gr.Id; $ca.Margin = '14,9,14,9'; $ca.VerticalContentAlignment = 'Center'
+            $ca.Content = New-IpText "Přidat / odebrat vše ($on z $($free.Count))" 13.5 'Bold'
+            $ca.IsChecked = if (-not $on) { $false } elseif ($on -eq $free.Count) { $true } else { $null }
+            $ca.IsEnabled = $can -and $free.Count -gt 0
+            $ca.ToolTip = 'Zaškrtne nebo odškrtne všechny programy v této skupině.'
+            # částečný výběr (čtvereček) se klikem doplní na vše
+            $ca.Add_Click({ param($s, $e) Invoke-IpSafe { $g0 = [string]$s.Tag; $fr = @(Get-IpClItems | Where-Object { $_.Group -eq $g0 -and -not $_.Blocked }); $all = @($fr | Where-Object { $script:S.K.Sel.Contains($_.Id) }).Count -eq $fr.Count; Set-IpClGroup -Group $g0 -On (-not $all); Update-IpCleanupWindow } })
+            [void]$tbl.Children.Add((New-IpBorder -Child $ca -Bg $script:Col.Surface2 -Radius 10))
+        }
+        foreach ($it in $list) { [void]$tbl.Children.Add((New-IpClRow $it)) }
+        [void]$bp.Children.Add((New-IpBorder -Child $tbl -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10 -Padding '0,0,0,2'))
+    }
+    else { [void]$bp.Children.Add((New-IpText 'Na tomto počítači nic z této skupiny není.' 13 'Normal' $script:Col.Muted -Margin '4,0,0,0')) }
+    return $bp
+}
+
 function Add-IpClResults { param($Panel)
     $K = $script:S.K
     if (-not ($K.Busy -or $K.Done)) { return }
@@ -2606,8 +2746,12 @@ function Add-IpClResults { param($Panel)
     if ($K.Done) {
         $bad = @($K.Done.Results | Where-Object Result -eq 'err')
         foreach ($b in @($bad | Where-Object { -not $_.Id })) { [void]$rp.Children.Add((New-IpText $b.Message 13 'Normal' $script:Col.Err -Wrap)) }
-        $msg = if ($bad.Count) { "$($bad.Count) $(Get-IpPlural $bad.Count 'položka selhala' 'položky selhaly' 'položek selhalo') – podrobnosti výše a v logu." } elseif ($K.Done.Reboot) { 'Hotovo – restartujte počítač.' } else { 'Hotovo.' }
-        [void]$rp.Children.Add((New-IpText $msg 13.5 'SemiBold' $(if ($bad.Count) { $script:Col.Err } else { $script:Col.Ok }) -Wrap -Margin '0,6,0,0'))
+        $msg = if ($bad.Count) { "$($bad.Count) $(Get-IpPlural $bad.Count 'položka selhala' 'položky selhaly' 'položek selhalo') – podrobnosti výše a v logu." } else {
+            $nw = @($K.Done.Results | Where-Object Result -eq 'warn').Count; $nn = @($keys | Where-Object { $K.ItemState[$_][0] -eq 'na' }).Count
+            $(if ($nn) { "Zastaveno – neprovedeno: $nn." } elseif ($nw) { "Hotovo s upozorněním – $nw $(Get-IpPlural $nw 'položka mohla zůstat' 'položky mohly zůstat' 'položek mohlo zůstat') na počítači." } else { 'Hotovo.' }) + $(if ($K.Done.Reboot) { ' Restartujte počítač.' } else { '' })
+        }
+        $soft = -not $bad.Count -and $msg -notlike 'Hotovo.*'
+        [void]$rp.Children.Add((New-IpText $msg 13.5 'SemiBold' $(if ($bad.Count) { $script:Col.Err } elseif ($soft) { $script:Col.Warn } else { $script:Col.Ok }) -Wrap -Margin '0,6,0,0'))
     }
     [void]$Panel.Children.Add((New-IpBorder -Child $rp -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10 -Margin '0,0,0,16'))
 }
@@ -2621,6 +2765,7 @@ function Update-IpClFooter {
     else { $K.SumText.Text = "Vybráno: $($sel.Count) $(Get-IpPlural $sel.Count 'položka' 'položky' 'položek')$(if ($risk) { " · z toho $risk výrazně nedoporučeno" })" }
     $K.GoBtn.IsEnabled = $script:S.IsAdmin -and $sel.Count -and -not $K.Busy -and -not $K.Loading -and -not (Test-IpBusy) -and -not $script:S.B.Busy
     $K.StopBtn.Visibility = if ($K.Busy) { 'Visible' } else { 'Collapsed' }
+    if ($K.Busy -and $K.State -and $K.State['Cancel']) { $K.StopBtn.IsEnabled = $false; $K.StopBtn.Content = 'Zastaví se po aktuální položce…' }
 }
 
 function Update-IpCleanupWindow {
@@ -2662,27 +2807,9 @@ function Update-IpCleanupWindow {
             [void]$hd.Children.Add((New-IpText $gr.Name 15.5 'Bold' $(if ($gr.Risk) { $script:Col.Err } else { '' }) -Margin '4,0,10,0'))
             [void]$hd.Children.Add((New-IpText "$($list.Count)$(if ($cnt) { " · vybráno $cnt" })" 13 'Normal' $script:Col.Muted -Margin '0,2,0,0'))
             $ex.Header = $hd
-            $ex.Add_Expanded({ param($s, $e) [void]$script:S.K.Open.Add([string]$s.Tag) }); $ex.Add_Collapsed({ param($s, $e) [void]$script:S.K.Open.Remove([string]$s.Tag) })
-            $bp = New-IpPanel -Margin '0,8,0,0'
-            [void]$bp.Children.Add((New-IpBkNote $gr.Hint $(if ($gr.Risk) { 'err' } else { 'info' })))
-            if ($list.Count) {
-                $tbl = New-IpPanel
-                if ($gr.Id -in @('bloat', 'other')) {
-                    $free = @($list | Where-Object { -not $_.Blocked }); $on = @($free | Where-Object { $K.Sel.Contains($_.Id) }).Count
-                    $ca = New-Object Windows.Controls.CheckBox; $ca.Tag = $gr.Id; $ca.Margin = '14,9,14,9'; $ca.VerticalContentAlignment = 'Center'
-                    $ca.Content = New-IpText "Přidat / odebrat vše ($on z $($free.Count))" 13.5 'Bold'
-                    $ca.IsChecked = if (-not $on) { $false } elseif ($on -eq $free.Count) { $true } else { $null }
-                    $ca.IsEnabled = $can -and $free.Count -gt 0
-                    $ca.ToolTip = 'Zaškrtne nebo odškrtne všechny programy v této skupině.'
-                    # částečný výběr (čtvereček) se klikem doplní na vše
-                    $ca.Add_Click({ param($s, $e) Invoke-IpSafe { $g0 = [string]$s.Tag; $fr = @(Get-IpClItems | Where-Object { $_.Group -eq $g0 -and -not $_.Blocked }); $all = @($fr | Where-Object { $script:S.K.Sel.Contains($_.Id) }).Count -eq $fr.Count; Set-IpClGroup -Group $g0 -On (-not $all); Update-IpCleanupWindow } })
-                    [void]$tbl.Children.Add((New-IpBorder -Child $ca -Bg $script:Col.Surface2 -Radius 10))
-                }
-                foreach ($it in $list) { [void]$tbl.Children.Add((New-IpClRow $it)) }
-                [void]$bp.Children.Add((New-IpBorder -Child $tbl -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10 -Padding '0,0,0,2'))
-            }
-            else { [void]$bp.Children.Add((New-IpText 'Na tomto počítači nic z této skupiny není.' 13 'Normal' $script:Col.Muted -Margin '4,0,0,0')) }
-            $ex.Content = $bp; [void]$d.Children.Add($ex)
+            $ex.Add_Expanded({ param($s, $e) Invoke-IpSafe { [void]$script:S.K.Open.Add([string]$s.Tag); if (-not $s.Content) { $s.Content = New-IpClGroupBody ([string]$s.Tag) } } }); $ex.Add_Collapsed({ param($s, $e) [void]$script:S.K.Open.Remove([string]$s.Tag) })
+            if ($ex.IsExpanded) { $ex.Content = New-IpClGroupBody ([string]$gr.Id) }   # sbalené skupiny se vytvoří až při rozbalení
+            [void]$d.Children.Add($ex)
         }
     }
     $grid = New-Object Windows.Controls.Grid
@@ -2692,7 +2819,7 @@ function Update-IpCleanupWindow {
     $bp = New-IpPanel 'Horizontal'; [Windows.Controls.DockPanel]::SetDock($bp, 'Right')
     $bc = New-IpButton 'Zavřít' 'Btn' $null '0,0,10,0'; $bc.Add_Click({ Invoke-IpSafe { $script:S.K.Win.Close() } })
     $bs = New-IpButton 'Zastavit po aktuální položce' 'Btn' $null '0,0,10,0'
-    $bs.Add_Click({ Invoke-IpSafe { if ($script:S.K.State) { $script:S.K.State['Cancel'] = $true; Show-IpToast 'Odinstalace se zastaví po aktuální položce.' } } })
+    $bs.Add_Click({ Invoke-IpSafe { if ($script:S.K.State) { $script:S.K.State['Cancel'] = $true; Update-IpClFooter } } })
     $bg = New-IpButton 'Odinstalovat vybrané' 'Primary' $null '' '18,8'; $bg.Add_Click({ Invoke-IpSafe { Start-IpCleanupRun } })
     [void]$bp.Children.Add($bc); [void]$bp.Children.Add($bs); [void]$bp.Children.Add($bg); [void]$foot.Children.Add($bp)
     $st = New-IpText '' 13 'Normal' $script:Col.Muted -Wrap; $st.VerticalAlignment = 'Center'; [void]$foot.Children.Add($st)
@@ -2897,7 +3024,7 @@ function Update-IpManual {
                 '1 · Úvodní kontrola ověří oprávnění, NAS, internet, instalátor Sophos, písmo Code128, místo na disku a obsah NAS. U každé chyby je postup, co udělat. Pokračovat jde vždy.',
                 '2 · Vlevo vyberte balíček. Klik nahradí výběr programy z balíčku, povinný základ zůstává. »Jen povinný základ« začne bez balíčku.',
                 '3 · Uprostřed zkontrolujte, co se nainstaluje: verzi (výběr jen když je na NAS víc verzí, doporučená je nejnovější) a pro koho (zelená tečka = doporučení).',
-                '4 · Vpravo přidejte nebo odeberte jednotlivé programy. U kategorie jsou tlačítka Vybrat vše a Odebrat vše.',
+                '4 · Vpravo přidejte nebo odeberte jednotlivé programy. U kategorie jsou tlačítka Vše (vybrat všechny) a Nic (odebrat všechny).',
                 '5 · Instalovat vybrané. Instalace běží na pozadí. U programů se štítkem »S OKNEM« dokončete průvodce instalátoru, okno aplikace se mezitím zmenší.',
                 '6 · Souhrn ukáže, co se povedlo, co bylo přeskočeno a co vyžaduje pozornost. U chyb je karta s postupem a tlačítky Zkusit znovu / Přeskočit.')),
         @('Kontrolky stavu', @(
@@ -3024,10 +3151,12 @@ function Invoke-IpDebugView {
 function Show-IpApp {
     param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $Catalog, [Parameter(Mandatory)] [string] $SrcDir, [switch] $SelfTest, [switch] $UseBroker)
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    # nápovědu ukázat i u zakázaného prvku – říká, proč je zakázaný
+    try { [Windows.Controls.ToolTipService]::ShowOnDisabledProperty.OverrideMetadata([Windows.FrameworkElement], (New-Object Windows.FrameworkPropertyMetadata $true)) } catch { }
     $xaml = [IO.File]::ReadAllText((Join-Path $SrcDir 'MainWindow.xaml'), [Text.Encoding]::UTF8)
     $win = [Windows.Markup.XamlReader]::Load([Xml.XmlReader]::Create((New-Object IO.StringReader $xaml)))
     $script:C = @{}
-    foreach ($n in 'HdSub', 'TabStart', 'TabMain', 'LedPanel', 'BtnBackup', 'BtnClean', 'BtnLang', 'BtnNas', 'BtnManual', 'PageStart', 'StartSub', 'CheckList', 'BtnRecheck', 'BtnGo', 'StartMsg', 'PageMain',
+    foreach ($n in 'HdSub', 'TabStart', 'TabMain', 'LedPanel', 'BtnBackup', 'BtnClean', 'BtnLang', 'BtnNas', 'BtnManual', 'PageStart', 'ColLeft', 'ColRight', 'StartSub', 'CheckList', 'BtnRecheck', 'BtnGo', 'StartMsg', 'PageMain',
         'WhoText', 'BundleList', 'BtnClear', 'MidTitle', 'MidCount', 'ModePanel', 'RbRec', 'RbAll', 'RbUser', 'SelScroll', 'SelList', 'RunPanel', 'SummaryBox', 'SummaryPanel',
         'ProgText', 'Prog', 'ProbList', 'RunList', 'LogBox', 'BtnLog', 'BtnCancel', 'BtnNew', 'BtnInstall', 'SumText', 'TxtSearch', 'SearchHint', 'ChkMissing', 'CmbCat',
         'BusyNote', 'CatScroll', 'CatList', 'Toast', 'ToastText') {
@@ -3040,6 +3169,7 @@ function Show-IpApp {
         Settings = $Settings; Catalog = $Catalog; SrcDir = $SrcDir; Win = $win; Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
         Jobs = New-Object System.Collections.ArrayList; Health = @(); Index = $null; Installed = @{}; User = $null; Winget = $null
         Ctx = $null; CtxKey = $null; PlanCache = $null; PlanCtx = $null; PlanIx = $null; PlanFc = $false; CatNames = $null; ViewKey = ''; CanInstall = $false
+        CatUi = $null; NotesOpen = $true; NotesErr = 0; Narrow = $false; RetryIds = $null
         OffLang = @{}; Sel = $sel; Bundle = $null; Mode = 'rec'; Scope = @{}; Ver = @{}; Cat = 'Všechny kategorie'; Query = ''; Miss = $false; Run = $null
         Allowed = [ordered]@{}; Done = @{}; Checking = $true; ScanMsg = 'Ověřuji NAS, internet a obsah NAS…'; CheckedAt = $null; Page = 'start'
         StatusWin = $null; StatusKey = 'nas'; NasWin = $null; ManualWin = $null; DebugDone = $false; Updating = $false
@@ -3071,6 +3201,7 @@ function Show-IpApp {
     $script:C.HdSub.Text = "$([Environment]::MachineName) · v$(Get-IpVersion)"
 
     $win.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; Write-IpUiError $e.Exception })
+    $win.Add_SizeChanged({ Invoke-IpSafe { Set-IpColumns } })
     $script:C.TabStart.Add_Click({ Invoke-IpSafe { Set-IpPage 'start' } })
     $script:C.TabMain.Add_Click({ Invoke-IpSafe { Set-IpPage 'main' } })
     $script:C.BtnGo.Add_Click({ Invoke-IpSafe { Set-IpPage 'main' } })
@@ -3082,7 +3213,7 @@ function Show-IpApp {
     $script:C.BtnManual.Add_Click({ Invoke-IpSafe { Show-IpManual } })
     $script:C.BtnClear.Add_Click({ Invoke-IpSafe { Clear-IpSelection } })
     $script:C.BtnInstall.Add_Click({ Invoke-IpSafe { Start-IpInstall } })
-    $script:C.BtnCancel.Add_Click({ Invoke-IpSafe { $script:S.Run.State['Cancel'] = $true; Show-IpToast 'Instalace se zastaví po dokončení aktuální položky.' } })
+    $script:C.BtnCancel.Add_Click({ Invoke-IpSafe { $script:S.Run.State['Cancel'] = $true; Update-IpRun } })
     $script:C.BtnNew.Add_Click({ Invoke-IpSafe { $script:S.Run = $null; Update-IpAll } })
     $script:C.BtnLog.Add_Click({ Invoke-IpSafe { $f = Get-IpLogFile; if ($f -and (Test-Path $f)) { Start-Process notepad.exe -ArgumentList "`"$f`"" } } })
     foreach ($rb in 'RbRec', 'RbAll', 'RbUser') { $script:C[$rb].Add_Checked({ param($s, $e) Invoke-IpSafe { $script:S.Mode = @{ RbRec = 'rec'; RbAll = 'all'; RbUser = 'user' }[$s.Name]; $script:S.Scope = @{}; if ($script:S.Health) { Update-IpMiddle } } }) }

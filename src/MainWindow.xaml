@@ -138,11 +138,11 @@
     </Border>
 
     <!-- 1) úvodní kontrola -->
-    <ScrollViewer x:Name="PageStart" Grid.Row="1">
-      <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12"
-              MaxWidth="900" Margin="20,32,20,40" VerticalAlignment="Top">
-        <StackPanel>
-          <DockPanel Margin="26,22,26,16">
+    <!-- posouvá se jen seznam kontrol; tlačítka dole jsou vidět vždy i na nízkém displeji -->
+    <Border x:Name="PageStart" Grid.Row="1" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12"
+            MaxWidth="900" Margin="20,20,20,20" VerticalAlignment="Top">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="26,16,26,12">
             <Border Width="46" Height="46" CornerRadius="10" Background="{StaticResource Accent}" DockPanel.Dock="Left">
               <TextBlock Text="IP" FontWeight="Bold" FontSize="17" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
@@ -151,9 +151,8 @@
               <TextBlock x:Name="StartSub" Foreground="{StaticResource Muted}"/>
             </StackPanel>
           </DockPanel>
-          <Border BorderBrush="{StaticResource Line2}" BorderThickness="0,1,0,0"/>
-          <StackPanel x:Name="CheckList"/>
-          <Border Background="{StaticResource Surface2}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" CornerRadius="0,0,12,12" Padding="26,16">
+          <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line2}" BorderThickness="0,1,0,0"/>
+          <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface2}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" CornerRadius="0,0,12,12" Padding="26,14">
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="BtnRecheck" Style="{StaticResource Btn}" Content="Zkontrolovat znovu" Margin="0,0,10,0"/>
@@ -162,16 +161,16 @@
               <TextBlock x:Name="StartMsg" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,16,0"/>
             </DockPanel>
           </Border>
-        </StackPanel>
-      </Border>
-    </ScrollViewer>
+          <ScrollViewer><StackPanel x:Name="CheckList"/></ScrollViewer>
+        </DockPanel>
+    </Border>
 
     <!-- 2) hlavní okno: 1 balíčky | 2 vybrané | 3 přidat/odebrat -->
     <Grid x:Name="PageMain" Grid.Row="1" Visibility="Collapsed">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="250"/>
+        <ColumnDefinition x:Name="ColLeft" Width="250"/>
         <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="380"/>
+        <ColumnDefinition x:Name="ColRight" Width="380"/>
       </Grid.ColumnDefinitions>
 
       <Border Grid.Column="0" Background="{StaticResource Surface2}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
@@ -257,7 +256,7 @@
     </Grid>
 
     <!-- oznámení -->
-    <Border x:Name="Toast" Grid.Row="1" Background="#13232A" CornerRadius="10" Padding="16,12" Margin="20" MaxWidth="520"
+    <Border x:Name="Toast" Grid.Row="1" Background="#13232A" CornerRadius="10" Padding="16,12" Margin="270,0,20,86" MaxWidth="520"
             HorizontalAlignment="Left" VerticalAlignment="Bottom" Visibility="Collapsed">
       <TextBlock x:Name="ToastText" Foreground="White" TextWrapping="Wrap"/>
     </Border>

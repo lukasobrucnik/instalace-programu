@@ -284,7 +284,8 @@ Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to 
 
 - **3.3 (2026-12-01)** – okno Vyčištění PC (předinstalovaný Microsoft 365 v různých jazycích a nepotřebné programy,
   upozornění u softwaru výrobce a nezbytných součástí), `-CleanupReport`. AnyDesk už není povinný základ – je jen
-  volitelný (IT a správa) a není v žádném balíčku. Sophos: výchozí je nejnovější `SophosSetup.exe`, starší jde vybrat
+  volitelný (IT a správa) a není v žádném balíčku. Vzhled: tabulka a tlačítka na 1366 px, hlášení nad otevřeným oknem,
+  pravdivý souhrn, čas průběhu, jedno tlačítko Zkusit znovu. Sophos: výchozí je nejnovější `SophosSetup.exe`, starší jde vybrat
   s upozorněním; BNS 5 s automatickým nastavením zástupce; XDR Sensor (jen detekce, bez ochrany) je vyloučený. Microsoft Office 2007 až 2024 v katalogu a výběr jazyka Office
   (CZ, SK, PL, HU, ENG), `-OfficeLanguage`. Kontrola místa před zálohou, úklid starých logů. Opraveno: porovnání
   verzí (10.0 bylo starší než 9.0), chybové kódy instalací pro uživatele, neúplná záloha na českých Windows hlásila

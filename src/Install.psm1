@@ -624,7 +624,7 @@ function Install-IpEntry {
 
         if ($code -eq 'manual') { return New-IpResult -Entry $Entry -Result 'Manual' -ExitCode 0 -Message $(if ($it.Type -eq 'office-folder') { 'složka otevřena – spusťte instalátor patřící uživateli' } else { 'archiv rozbalen a složka otevřena – dokončete instalaci ručně' }) -Started $started -Source $source }
         if ($code -eq 'timeout') {
-            $p = [pscustomobject]@{ Title = "$($it.Name): instalace nedoběhla"; What = 'Instalátor se nedokončil v časovém limitu a byl ukončen. Nejspíš čekal na odpověď v okně, které nebylo vidět.'; Tried = 'Hlídání oken a časový limit.'; Check = @('Klikněte na Zkusit znovu – instalátor se tentokrát spustí s viditelným oknem.', 'Pokud se okno objeví, dokončete průvodce.') }
+            $p = [pscustomobject]@{ Title = "$($it.Name): instalace nedoběhla"; What = 'Instalátor se nedokončil v časovém limitu a byl ukončen. Nejspíš čekal na odpověď v okně, které nebylo vidět.'; Tried = 'Hlídání oken a časový limit.'; Check = @('Spusťte instalátor ručně a zjistěte, na co čeká (okno, licence, zavření programu).', 'Zkusit znovu proběhne stejně, tiše – se stejným časovým limitem.') }
             return New-IpResult -Entry $Entry -Result 'Failed' -ExitCode $null -Message 'časový limit' -Problem $p -Started $started -Source $source
         }
         if ($code -eq 'error') {
@@ -645,10 +645,11 @@ function Install-IpEntry {
         # Ověření: je program opravdu v seznamu nainstalovaných?
         $after = Get-IpInstalledState -Items @($it) -User $Ctx.User
         $res = if ($info.Result -eq 'Reboot') { 'Reboot' } else { 'Success' }
+        $verify = $false
         $msg = 'nainstalováno ' + $(if ($source -eq 'nas') { "z NAS ($($Entry.Version))" } else { 'z internetu' }) + $(if ($Entry.Scope -eq 'user') { " · pro $($Ctx.User.Short)" } else { '' })
         if ($res -eq 'Reboot') { $msg += ' · vyžaduje restart' }
         if (($it.Detect -or $it.DetectAppx) -and -not $after[$it.Id].Installed -and -not $it.Exception) {
-            $msg += ' · v seznamu programů zatím nenalezen, ověřte'
+            $msg += ' · v seznamu programů zatím nenalezen, ověřte'; $verify = $true
             Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message '  Instalátor skončil úspěšně, ale program zatím není v seznamu nainstalovaných.'
         }
         try { Publish-IpShortcut -Item $it -Scope $Entry.Scope -User $Ctx.User } catch { }
@@ -657,7 +658,7 @@ function Install-IpEntry {
             catch { $msg += ' · zástupce nejde upravit'; Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Zástupce nejde upravit: $($_.Exception.Message)" }
         }
         Write-IpLog -Settings $Settings -Queue $Queue -Level Success -Message "  $msg"
-        return New-IpResult -Entry $Entry -Result $res -ExitCode $code -Message $msg -Started $started -Source $source
+        return (New-IpResult -Entry $Entry -Result $res -ExitCode $code -Message $msg -Started $started -Source $source | Add-Member -NotePropertyName Verify -NotePropertyValue $verify -PassThru)
     }
     catch {
         $m = $_.Exception.Message
