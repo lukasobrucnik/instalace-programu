@@ -504,6 +504,18 @@ function Add-IpSelColumns { param($Grid)
         $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $c[0]; $cd.MinWidth = $c[1]; $Grid.ColumnDefinitions.Add($cd)
     }
 }
+function Confirm-IpVersion { param([string] $Id, [string] $Version)
+    # Starší Sophos: upozornit, že výsledek je stejný, jen to trvá déle. Vrací $true = vybrat.
+    $it = $script:S.Catalog.ById[$Id]
+    if (-not $it -or $it.Type -ne 'sophos') { return $true }
+    $cands = @(Get-IpCandidates -Index $script:S.Index -ItemId $Id)
+    $rec = @($cands | Where-Object Recommended)[0]
+    if (-not $rec -or $rec.Version -eq $Version -or (Get-IpPlan $it).Version -eq $Version) { return $true }
+    $a = Show-IpBkConfirm -Title "Použít starší instalátor Sophos $($Version)?" -WindowTitle 'Instalátor Sophos' -Owner $script:S.Win -Lines @(
+        "Doporučený je $($rec.Version). Se starším instalátorem $Version se dostanete ke stejné verzi – Sophos se hned po instalaci sám aktualizuje.",
+        'Jen to potrvá déle a stáhne se víc dat. Starší instalátor použijte jen když nový nefunguje.') -Buttons @(, @('go', 'Přesto použít starší', 'Btn'))
+    return [bool]$a
+}
 function New-IpSelRow { param($Item)
     $plan = Get-IpPlan $Item
     $g = New-Object Windows.Controls.Grid; $g.Margin = '14,8,8,8'
@@ -528,11 +540,11 @@ function New-IpSelRow { param($Item)
         foreach ($c in $cands) {
             $ci = New-Object Windows.Controls.ComboBoxItem
             $inst = $script:S.Installed[$Item.Id]
-            $ci.Content = $c.Version + $(if ($c.Recommended) { ' · doporučeno' } else { '' }) + $(if ($inst -and $inst.Installed -and $inst.Version -and (Compare-IpVersion $inst.Version $c.Version) -eq 0) { ' · na PC' } else { '' })
+            $ci.Content = $c.Version + $(if ($c.Recommended) { ' · doporučeno' } elseif ($Item.Type -eq 'sophos') { " · starší ($($c.Modified.Year))" } else { '' }) + $(if ($inst -and $inst.Installed -and $inst.Version -and (Compare-IpVersion $inst.Version $c.Version) -eq 0) { ' · na PC' } else { '' })
             $ci.Tag = $c.Version; [void]$cb.Items.Add($ci)
             if ($c.Version -eq $plan.Version) { $cb.SelectedItem = $ci }
         }
-        $cb.Add_SelectionChanged({ param($s, $e) Invoke-IpSafe { if ($s.SelectedItem) { $script:S.Ver[$s.Tag] = $s.SelectedItem.Tag; Update-IpMiddle } } })
+        $cb.Add_SelectionChanged({ param($s, $e) Invoke-IpSafe { if ($s.SelectedItem) { if (Confirm-IpVersion -Id ([string]$s.Tag) -Version ([string]$s.SelectedItem.Tag)) { $script:S.Ver[$s.Tag] = $s.SelectedItem.Tag }; Update-IpMiddle } } })
         $vEl = $cb
     }
     elseif ($plan.Ok -and $Item.Type -eq 'office' -and $plan.Source -eq 'winget') {
@@ -606,6 +618,7 @@ function Get-IpNotes {
     foreach ($i in $sel | Where-Object { $plans[$_.Id].Ok -and $plans[$_.Id].Scope -eq 'user' -and $_.Recommended -eq 'all' }) { $n.Add(@('warn', "$($i.Name) jen pro uživatele: $($i.Why)")) }
     foreach ($i in $sel | Where-Object { $p = $plans[$_.Id]; $p.Ok -and $p.Source -eq 'nas' -and $p.Candidate -and -not $p.Candidate.Recommended -and -not $_.Exception }) {
         $rec = @(Get-IpCandidates -Index $script:S.Index -ItemId $i.Id | Where-Object Recommended)[0]
+        if ($i.Type -eq 'sophos') { $n.Add(@('warn', "$($i.Name): vybrán starší instalátor $($plans[$i.Id].Version). Sophos se po instalaci sám aktualizuje na stejnou verzi jako z $($rec.Version), jen to potrvá déle.")); continue }
         $n.Add(@('info', "$($i.Name): vybrána starší verze $($plans[$i.Id].Version) (doporučená je $($rec.Version))."))
     }
     foreach ($i in $sel | Where-Object { $_.Pin -and $plans[$_.Id].Ok }) { $n.Add(@('info', "$($i.Name): aplikace bývají vázané na konkrétní verzi runtime. Ověřte, kterou vaše aplikace vyžaduje.")) }

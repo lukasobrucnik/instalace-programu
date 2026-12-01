@@ -49,6 +49,7 @@
 
   "excludeFiles": [
     { "path": "*Zap*", "reason": "nástroj pro ODINSTALACI Sophosu – Sophos z počítače odebere", "risk": "err" },
+    { "path": "SophosInstall/*XDR*", "reason": "Sophos XDR Sensor – jen detekce BEZ ochrany počítače; na firemní PC patří SophosSetup.exe (plná ochrana)", "risk": "err" },
     { "path": "SophosInstall/*server*", "reason": "instalátor Sophos pro servery", "risk": "err" },
     { "path": "*mac*.zip", "reason": "instalátor pro macOS", "risk": "warn" },
     { "path": "*Portable*", "reason": "přenosná verze – neinstaluje se", "risk": "warn" },
@@ -72,7 +73,7 @@
     {
       "id": "sophos", "name": "Sophos Endpoint", "category": "zaklad", "required": true, "type": "sophos",
       "match": "^SophosInstall/Sophos(Setup|SetupEndpointWindows)[^/]*\\.exe$",
-      "rank": ["SophosSetup_new.exe"],
+      "rank": ["SophosSetup.exe", "SophosSetup_new.exe"],
       "args": { "exe": "--quiet" },
       "sources": ["nas"], "scope": "machine",
       "why": "Bezpečnostní agent běží jako služba pro celý počítač.",

@@ -184,7 +184,7 @@ function Get-IpHealth {
         $checks.Add((New-IpCheck 'sophos' 'Sophos' 'Instalátor Sophos' 'err' 'chybí' 'Instalátor Sophos chybí' 'Ve složce SophosInstall na NAS není instalátor. Sophos je povinný a bez instalátoru se nenainstaluje.' @(
                     @('Přihlaste se do Sophos Central', 'central.sophos.com účtem IT.'),
                     @('Stáhněte instalátor', 'Zařízení → Instalátory → Endpoint Protection → Windows.'),
-                    @('Uložte ho na NAS', "Jako SophosSetup_new.exe do $nasRoot\SophosInstall. Soubory se »zap«, »server« nebo »uninstall« v názvu aplikace ignoruje."), $script:Recheck
+                    @('Uložte ho na NAS', "Jako SophosSetup.exe do $nasRoot\SophosInstall. Soubory se »zap«, »server«, »XDR« nebo »uninstall« v názvu aplikace ignoruje."), $script:Recheck
                 ) $sHow $true))
     }
     else {
@@ -200,14 +200,14 @@ function Get-IpHealth {
         if ($sig -and ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotSigned' -or ($signer -and $signer -notmatch 'Sophos'))) {
             $checks.Add((New-IpCheck 'sophos' 'Sophos' 'Instalátor Sophos' 'err' 'neplatný' 'Instalátor Sophos má neplatný podpis' "Soubor $($sc.Rel) není podepsaný firmou Sophos nebo je poškozený (stav podpisu: $($sig.Status)). Z bezpečnostních důvodů se nespustí." @(
                         @('Stáhněte instalátor znovu ze Sophos Central', 'Zařízení → Instalátory → Endpoint Protection → Windows.'),
-                        @('Nahraďte soubor na NAS', "Uložte ho jako SophosSetup_new.exe do $nasRoot\SophosInstall."), $script:Recheck
+                        @('Nahraďte soubor na NAS', "Uložte ho jako SophosSetup.exe do $nasRoot\SophosInstall."), $script:Recheck
                     ) $sHow $true))
         }
         elseif ($age -gt $Settings.SophosMaxAgeDays) {
             $checks.Add((New-IpCheck 'sophos' 'Sophos' 'Instalátor Sophos' 'warn' 'starý' 'Instalátor Sophos je starý' "$($sc.Rel) je $age dní starý. Nainstaluje se a hned se sám aktualizuje, první aktualizace ale potrvá déle a stáhne víc dat." @(
                         @('Přihlaste se do Sophos Central', 'central.sophos.com účtem IT.'),
                         @('Stáhněte nový instalátor', 'Zařízení → Instalátory → Endpoint Protection → Windows.'),
-                        @('Nahraďte soubor na NAS', "Přejmenujte ho na SophosSetup_new.exe a uložte do $nasRoot\SophosInstall (starý přepište)."),
+                        @('Nahraďte soubor na NAS', "Uložte ho jako SophosSetup.exe do $nasRoot\SophosInstall (starý přejmenujte, např. SophosSetup_stary.exe)."),
                         @('Nebo pokračujte se starým', 'Sophos se po instalaci sám aktualizuje, jen to potrvá déle.'), $script:Recheck
                     ) $sHow $true))
         }
