@@ -133,7 +133,7 @@ function Get-IpScopeOf { param($Item)
 }
 function Get-IpPlan { param($Item)
     $v = if ($script:S.Ver.ContainsKey($Item.Id)) { $script:S.Ver[$Item.Id] } else { '' }
-    return Resolve-IpPlanEntry -Item $Item -Index $script:S.Index -Ctx (Get-IpCtx) -Version $v -Scope (Get-IpScopeOf $Item)
+    return Resolve-IpPlanEntry -Item $Item -Index $script:S.Index -Ctx (Get-IpCtx) -Version $v -Scope (Get-IpScopeOf $Item) -OfficeLang ([string]$script:S.OffLang[$Item.Id])
 }
 function Get-IpStatusText { param($Item)
     if ($Item.Exception) { return @('miss', 'ruční výjimka') }
@@ -525,6 +525,17 @@ function New-IpSelRow { param($Item)
         $cb.Add_SelectionChanged({ param($s, $e) Invoke-IpSafe { if ($s.SelectedItem) { $script:S.Ver[$s.Tag] = $s.SelectedItem.Tag; Update-IpMiddle } } })
         $vEl = $cb
     }
+    elseif ($plan.Ok -and $Item.Type -eq 'office' -and $plan.Source -eq 'winget') {
+        # Office: výběr jazyka instalace
+        $cb = New-Object Windows.Controls.ComboBox; $cb.Tag = $Item.Id; $cb.IsEnabled = -not (Test-IpBusy); $cb.VerticalAlignment = 'Center'; $cb.Margin = '0,0,12,0'
+        $cb.ToolTip = 'Jazyk Office. Podle uživatele = jazyk z okna Jazyk uživatelů, jinak jazyk Windows.'
+        foreach ($l in @([pscustomobject]@{ Id = ''; Name = 'jazyk podle uživatele' }) + @($script:S.Catalog.OfficeLanguages)) {
+            $ci = New-Object Windows.Controls.ComboBoxItem; $ci.Content = $l.Name; $ci.Tag = $l.Id; [void]$cb.Items.Add($ci)
+            if ($l.Id -eq [string]$script:S.OffLang[$Item.Id]) { $cb.SelectedItem = $ci }
+        }
+        $cb.Add_SelectionChanged({ param($s, $e) Invoke-IpSafe { if ($s.SelectedItem) { $script:S.OffLang[[string]$s.Tag] = [string]$s.SelectedItem.Tag; Update-IpMiddle } } })
+        $vEl = $cb
+    }
     elseif (-not $plan.Ok) { $vEl = New-IpText '—' 13 'Normal' $script:Col.Muted }
     elseif ($plan.Source -eq 'winget') { $vEl = New-IpText 'nejnovější z winget' 12.5 'Normal' $script:Col.Muted }
     elseif ($Item.NasNeedsInternet) { $vEl = New-IpText 'online instalátor' 12.5 'Normal' $script:Col.Muted }
@@ -592,7 +603,15 @@ function Get-IpNotes {
     if ($inter.Count) { $n.Add(@('warn', ((($inter | ForEach-Object Name) -join ', ') + ' ' + $(if ($inter.Count -gt 1) { 'otevřou' } else { 'otevře' }) + ' vlastní okno instalátoru. Zůstaňte u počítače.'))) }
     $close = @($sel | Where-Object { $plans[$_.Id].Ok -and @($_.CloseProcesses | Where-Object { Get-Process -Name $_ -ErrorAction SilentlyContinue }).Count })
     if ($close.Count) { $n.Add(@('warn', ('Před instalací se zavřou běžící programy: ' + (($close | ForEach-Object Name) -join ', ') + '. Uložte si práci.'))) }
-    $skip = @($sel | Where-Object { $plans[$_.Id].Ok -and (Get-IpStatusText $_)[0] -eq 'ok' -and -not $_.Exception })
+    # víc vydání Office najednou nebo vedle už nainstalovaného
+    $offAll = @(Get-IpAllItems | Where-Object { $_.Type -like 'office*' }); $offSel = @($sel | Where-Object { $_.Type -like 'office*' })
+    if ($offSel.Count -gt 1) { $n.Add(@('err', ('Vybráno víc vydání Office najednou: ' + (($offSel | ForEach-Object Name) -join ', ') + '. Na jednom počítači má být jen jedno – další se nemusí nainstalovat nebo přepíše první.'))) }
+    foreach ($i in $offSel) {
+        $have = @($offAll | Where-Object { $_.Id -ne $i.Id -and $script:S.Installed[$_.Id] -and $script:S.Installed[$_.Id].Installed })
+        if ($have.Count) { $n.Add(@('warn', ("$($i.Name): na počítači už je " + (($have | ForEach-Object Name) -join ', ') + '. Nejdřív ho odinstalujte (Vyčistit PC) a restartujte.'))) }
+    }
+    foreach ($i in @($offSel | Where-Object Category -eq 'msoffice')) { $n.Add(@('info', "$($i.Name): $($i.Why)")) }
+    $skip = @($sel | Where-Object { $plans[$_.Id].Ok -and (Get-IpStatusText $_)[0] -eq 'ok' -and -not $_.Exception -and -not $plans[$_.Id].OfficeLang })
     if ($skip.Count) { $n.Add(@('na', ('Už nainstalováno, přeskočí se: ' + (($skip | ForEach-Object Name) -join ', ') + '.'))) }
     # Čárka: jediné upozornění (pole dvou řetězců) by se jinak rozbalilo na dva řetězce.
     return , $n.ToArray()
@@ -2355,7 +2374,7 @@ function Show-IpCleanupWindow {
     $w.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { $s.Close() } })
     $w.Add_Closed({
             $K = $script:S.K; $K.Win = $null; $K.Scroll = $null; $K.SumText = $null
-            if (-not $K.Busy) { $K.Done = $null; $K.Log.Clear(); $K.ItemState = [ordered]@{}; $K.Data = $null; $K.Sel.Clear() }
+            if (-not $K.Busy) { $K.Done = $null; $K.Log.Clear(); $K.ItemState = [ordered]@{}; $K.Data = $null; $K.Sel.Clear(); $K.Init = $false }
         })
     Set-IpOffscreen $w
     $K.Win = $w
@@ -2424,6 +2443,12 @@ function Set-IpClQuick { param([string] $What)
         'bloat' { foreach ($i in Get-IpClItems) { if ($i.Group -eq 'bloat' -and -not $i.Blocked) { [void]$K.Sel.Add($i.Id) } } }
         'none' { $K.Sel.Clear() }
     }
+}
+
+function Set-IpClGroup { param([string] $Group, [bool] $On)
+    # Políčko nad skupinou: přidat / odebrat všechny programy skupiny.
+    $K = $script:S.K
+    foreach ($i in Get-IpClItems) { if ($i.Group -eq $Group -and -not $i.Blocked) { if ($On) { [void]$K.Sel.Add($i.Id) } else { [void]$K.Sel.Remove($i.Id) } } }
 }
 
 function New-IpClRow { param($Item)
@@ -2505,7 +2530,7 @@ function Update-IpCleanupWindow {
     $mk = if ($K.Data -and $K.Data.Maker) { " · $($K.Data.Maker)" } else { '' }
     [void]$d.Children.Add((New-IpText "Počítač $([Environment]::MachineName)$mk · předinstalovaný Microsoft 365 v různých jazycích a nepotřebné programy" 12.5 'Normal' $script:Col.Muted -Wrap -Margin '0,2,0,12'))
     Add-IpClResults $d
-    [void]$d.Children.Add((New-IpBkNote 'Zaškrtněte, co odinstalovat. Předem není vybráno nic. Software výrobce (aktualizace, správa) a technicky nezbytné součásti jsou dole – vybrat je jde, ale aplikace upozorní, že se to výrazně nedoporučuje. Dokumenty uživatelů se nemažou, ale odinstalaci nejde vrátit zpět – jen program znovu nainstalovat.'))
+    [void]$d.Children.Add((New-IpBkNote 'Zaškrtněte, co odinstalovat. Předem jsou zaškrtnuté všechny nepotřebné programy – co chcete nechat, odškrtněte. Software výrobce (aktualizace, správa) a technicky nezbytné součásti jsou dole – vybrat je jde, ale aplikace upozorní, že se to výrazně nedoporučuje. Dokumenty uživatelů se nemažou, ale odinstalaci nejde vrátit zpět – jen program znovu nainstalovat.'))
     if (-not $script:S.IsAdmin) { [void]$d.Children.Add((New-IpBkNote 'Aplikace neběží jako správce – seznam je jen k prohlížení. Odinstalovat jde po spuštění aplikace jako správce (InstalaceProgramu.ps1 -Elevate).' 'warn')) }
     if ($K.Error) { [void]$d.Children.Add((New-IpBkNote "Seznam programů nejde načíst: $($K.Error)" 'err')) }
     if ($K.Loading) { [void]$d.Children.Add((New-IpText 'Načítám nainstalované programy a aplikace z Microsoft Store…' 13 'Normal' $script:Col.Muted -Margin '4,0,0,8')) }
@@ -2540,7 +2565,19 @@ function Update-IpCleanupWindow {
             $bp = New-IpPanel -Margin '0,8,0,0'
             [void]$bp.Children.Add((New-IpBkNote $gr.Hint $(if ($gr.Risk) { 'err' } else { 'info' })))
             if ($list.Count) {
-                $tbl = New-IpPanel; foreach ($it in $list) { [void]$tbl.Children.Add((New-IpClRow $it)) }
+                $tbl = New-IpPanel
+                if ($gr.Id -in @('bloat', 'other')) {
+                    $free = @($list | Where-Object { -not $_.Blocked }); $on = @($free | Where-Object { $K.Sel.Contains($_.Id) }).Count
+                    $ca = New-Object Windows.Controls.CheckBox; $ca.Tag = $gr.Id; $ca.Margin = '14,9,14,9'; $ca.VerticalContentAlignment = 'Center'
+                    $ca.Content = New-IpText "Přidat / odebrat vše ($on z $($free.Count))" 13.5 'Bold'
+                    $ca.IsChecked = if (-not $on) { $false } elseif ($on -eq $free.Count) { $true } else { $null }
+                    $ca.IsEnabled = $can -and $free.Count -gt 0
+                    $ca.ToolTip = 'Zaškrtne nebo odškrtne všechny programy v této skupině.'
+                    # částečný výběr (čtvereček) se klikem doplní na vše
+                    $ca.Add_Click({ param($s, $e) Invoke-IpSafe { $g0 = [string]$s.Tag; $fr = @(Get-IpClItems | Where-Object { $_.Group -eq $g0 -and -not $_.Blocked }); $all = @($fr | Where-Object { $script:S.K.Sel.Contains($_.Id) }).Count -eq $fr.Count; Set-IpClGroup -Group $g0 -On (-not $all); Update-IpCleanupWindow } })
+                    [void]$tbl.Children.Add((New-IpBorder -Child $ca -Bg $script:Col.Surface2 -Radius 10))
+                }
+                foreach ($it in $list) { [void]$tbl.Children.Add((New-IpClRow $it)) }
                 [void]$bp.Children.Add((New-IpBorder -Child $tbl -Bg $script:Col.Surface -BorderColor $script:Col.Line -Thickness '1' -Radius 10 -Padding '0,0,0,2'))
             }
             else { [void]$bp.Children.Add((New-IpText 'Na tomto počítači nic z této skupiny není.' 13 'Normal' $script:Col.Muted -Margin '4,0,0,0')) }
@@ -2578,7 +2615,7 @@ function Start-IpCleanupRun {
     $lines = @("Z počítače $([Environment]::MachineName) se odinstaluje pro všechny uživatele:")
     foreach ($i in @($sel | Where-Object { -not $_.Risk } | Select-Object -First 15)) { $lines += "•  $($i.Name)" }
     $more = @($sel | Where-Object { -not $_.Risk }).Count - 15
-    if ($more -gt 0) { $lines += "•  … a dalších $more" }
+    if ($more -gt 0) { $lines += "•  a dalších ${more}: " + ((@($sel | Where-Object { -not $_.Risk }) | Select-Object -Skip 15 | ForEach-Object Name) -join ', ') }
     if ($risk.Count) { $lines += "VÝRAZNĚ SE NEDOPORUČUJE ($($risk.Count)): $(($risk | ForEach-Object Name) -join ', ')" }
     $off = @($sel | Where-Object Lang); $allOff = @(Get-IpClItems | Where-Object Lang)
     if ($off.Count) {
@@ -2608,6 +2645,8 @@ function Receive-IpClEvent {
             if ($M.Data) {
                 $K.Data = $M.Data
                 foreach ($id in @($K.Sel)) { if (-not (Get-IpClItem $id)) { [void]$K.Sel.Remove($id) } }
+                # po otevření okna jsou předem zaškrtnuté všechny nepotřebné (jen poprvé, ruční změny zůstanou)
+                if (-not $K.Init) { $K.Init = $true; if ($script:S.IsAdmin) { Set-IpClGroup -Group 'bloat' -On $true } }
             }
             return $true
         }
@@ -2621,7 +2660,7 @@ function Receive-IpClEvent {
             foreach ($k1 in @($K.ItemState.Keys)) { if ($K.ItemState[$k1][0] -in @('na', 'run')) { $K.ItemState[$k1] = @('na', $K.ItemState[$k1][1], 'neprovedeno') } }
             $bad = @($M.Results | Where-Object Result -eq 'err').Count
             Show-IpToast $(if ($bad) { "Vyčištění PC: $bad $(Get-IpPlural $bad 'chyba' 'chyby' 'chyb') – podrobnosti v okně Vyčištění PC." } elseif ($M.Reboot) { 'Vyčištění dokončeno – restartujte počítač.' } else { 'Vyčištění PC dokončeno.' })
-            $K.Sel.Clear(); $script:S.AppxCache.Clear()
+            $K.Sel.Clear(); $K.Init = [bool]$K.Win; $script:S.AppxCache.Clear()
             if ($K.Win) { Start-IpClList } else { $K.Data = $null }
             Start-IpHealthCheck -Rescan $false
             return $true
@@ -2773,6 +2812,11 @@ function Update-IpManual {
                 'Před aktualizací se zavřou běžící programy (uvidíte upozornění). U VPN se předem důvěřuje vydavateli ovladače, aby se Windows neptala.',
                 'Když tichý instalátor přesto otevře okno, aplikace to do 25 s zjistí a ukáže kartu s tlačítkem Přepnout do okna. Známá okna odklikne podle pravidla v katalogu.',
                 'Programy, které tichou instalaci neumí, se spustí s oknem – musíte je dokončit (případně se v nich přihlásit).')),
+        @('Microsoft Office a jazyk', @(
+                'Microsoft 365 a Office 2016, 2019, 2024 a 2024 LTSC / Professional Plus se instalují originálním nástrojem Microsoftu (Office Deployment Tool přes winget). U řádku ve sloupci Verze vyberte jazyk: CZ, SK, PL, HU, ENG, nebo podle uživatele. Na příkazové řádce -OfficeLanguage cs-cz.',
+                'Licence není součástí: Office 2016 až 2024 se aktivuje klíčem nebo účtem uživatele, LTSC / Professional Plus multilicenčním klíčem. Osobní instalátory na NAS (složky podle jmen) aplikace nespouští – patří konkrétním lidem.',
+                'Office 2013: otevře se složka na NAS a instalátor patřící uživateli vybere IT. Office 2007: rozbalí se a spustí průvodce. Obě vydání jsou jen česky a Microsoft je nepodporuje. Instalátor Office 2024 PP z ISO se nepoužívá (nepodepsaný soubor), místo něj je originální Professional Plus.',
+                'Na jednom počítači má být jen jedno vydání Office – aplikace na to upozorní. Jazyky a edice: config\catalog.json (officeLanguages, officeProduct, officeChannel).')),
         @('Obsah NAS a výjimky', @(
                 'Okno Obsah NAS ukazuje rozpoznané programy a verze, vyloučené soubory (odinstalátory, jazykové balíčky, jiné varianty) a nerozpoznané soubory.',
                 'Vyloučený nebo nerozpoznaný soubor jde povolit. Aplikace nejdřív ukáže, proč je vyloučený a co hrozí. Povolení platí jen do zavření instalátoru, nic se neukládá a na NAS se nic nemění.')),
@@ -2787,7 +2831,7 @@ function Update-IpManual {
                 'Karta Obnovit ze zálohy: vyberte zálohu, uživatele na tomto PC (musí se tu aspoň jednou přihlásit) a co obnovit. Novější soubory se nepřepisují (/XO). Celý profil prohlížeče: stávající se přejmenuje na *.pred-obnovou-<datum>, nic se nemaže. Jen záložky: nahradí se jen soubor Bookmarks / places.sqlite (původní se odloží). Klíče DPAPI se jen doplní, stávající se nikdy nepřepíší.',
                 'Bez práv správce jde zálohovat a obnovit jen vlastní profil (pod vlastním účtem, se svými právy na NAS).')),
         @('Vyčištění PC', @(
-                'Tlačítko Vyčistit PC v horní liště. Ukáže, co je na počítači nainstalované, rozdělené do skupin: Microsoft 365 a Office (každý jazyk zvlášť), předinstalované a nepotřebné programy, ostatní programy, software výrobce a technicky nezbytné součásti. Zaškrtněte, co odinstalovat; předem není vybráno nic.',
+                'Tlačítko Vyčistit PC v horní liště. Ukáže, co je na počítači nainstalované, rozdělené do skupin: Microsoft 365 a Office (každý jazyk zvlášť), předinstalované a nepotřebné programy, ostatní programy, software výrobce a technicky nezbytné součásti. Předem jsou zaškrtnuté všechny nepotřebné programy, ostatní skupiny ne. Políčko Přidat / odebrat vše nad skupinou Předinstalované a nepotřebné a nad skupinou Ostatní programy zaškrtne nebo odškrtne celou skupinu. Bez závěrečného potvrzení se nic neodinstaluje.',
                 'Rychlý výběr: 365 jen cizí jazyky (ponechá jazyk Windows), 365 všechny jazyky, Všechny nepotřebné. Rychlý výběr nikdy nevybere software výrobce, nezbytné součásti ani trvalou licenci Office; všechny jazyky a nepotřebné nevyberou ani firemní Microsoft 365.',
                 'Software výrobce (Lenovo Vantage, Dell Command / SupportAssist, HP Support Assistant, MyASUS…) a technicky nezbytné součásti (ovladače, Visual C++, .NET, Edge, Store, Sophos a další povinné programy) odinstalovat jde, ale při zaškrtnutí vyskočí upozornění, že se to výrazně nedoporučuje, a znovu je vypíše závěrečné potvrzení. Volba se zapíše do logu.',
                 'Odinstaluje se tiše: Microsoft 365 přes Click-to-Run, MSI přes msiexec /x /qn, Inno Setup, NSIS a příkaz QuietUninstallString. Odinstalátor bez tichého režimu má štítek S OKNEM – okno je potřeba dokončit. Aplikace ze Store se odeberou všem uživatelům a zruší se i jejich předzřízení pro nové uživatele.',
@@ -2892,7 +2936,7 @@ function Show-IpApp {
     $script:S = @{
         Settings = $Settings; Catalog = $Catalog; SrcDir = $SrcDir; Win = $win; Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
         Jobs = New-Object System.Collections.ArrayList; Health = @(); Index = $null; Installed = @{}; User = $null; Winget = $null
-        Sel = $sel; Bundle = $null; Mode = 'rec'; Scope = @{}; Ver = @{}; Cat = 'Všechny kategorie'; Query = ''; Miss = $false; Run = $null
+        OffLang = @{}; Sel = $sel; Bundle = $null; Mode = 'rec'; Scope = @{}; Ver = @{}; Cat = 'Všechny kategorie'; Query = ''; Miss = $false; Run = $null
         Allowed = [ordered]@{}; Done = @{}; Checking = $true; ScanMsg = 'Ověřuji NAS, internet a obsah NAS…'; CheckedAt = $null; Page = 'start'
         StatusWin = $null; StatusKey = 'nas'; NasWin = $null; ManualWin = $null; DebugDone = $false; Updating = $false
         UseBroker = [bool]$UseBroker; IsAdmin = (Test-IpAdmin)
@@ -2913,7 +2957,7 @@ function Show-IpApp {
         }
         # okno Vyčištění PC
         K = @{
-            Win = $null; Data = $null; Loading = $false; Error = ''; Busy = $false; State = $null; Done = $null; ItemState = [ordered]@{}
+            Win = $null; Data = $null; Init = $false; Loading = $false; Error = ''; Busy = $false; State = $null; Done = $null; ItemState = [ordered]@{}
             Sel = (New-Object 'System.Collections.Generic.HashSet[string]'); Open = (New-Object 'System.Collections.Generic.HashSet[string]' (, [string[]]@('office', 'bloat')))
             Log = New-Object System.Collections.ArrayList; Scroll = $null; ScrollTo = 0; SumText = $null; GoBtn = $null; StopBtn = $null
         }

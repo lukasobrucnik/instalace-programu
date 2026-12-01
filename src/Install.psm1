@@ -71,9 +71,16 @@ function Resolve-IpPlanEntry {
         @{ NasOk; NetOk; Winget; User }
     #>
     param([Parameter(Mandatory)] $Item, [AllowNull()] $Index, [Parameter(Mandatory)] [hashtable] $Ctx,
-        [string] $Version, [ValidateSet('all', 'user', '')] [string] $Scope = '')
+        [string] $Version, [ValidateSet('all', 'user', '')] [string] $Scope = '', [string] $OfficeLang = '')
     # @() kolem celého výrazu: jediný kandidát by se jinak rozbalil na objekt bez .Count (PS 5.1).
-    $cands = @(if ($Item.Exception) { $Item.Candidate } elseif ($Index) { Get-IpCandidates -Index $Index -ItemId $Item.Id })
+    $cands = @(if ($Item.Exception) { $Item.Candidate } elseif ($Item.Folder) {
+            # složka s instalátory, které vybírá člověk (Office 2013) – otevře se v Průzkumníku
+            foreach ($r in @($Index.Roots | Where-Object Reachable)) {
+                $fp = Join-Path $r.Path $Item.Folder
+                [pscustomobject]@{ Rel = $Item.Folder; Path = $fp; Version = 'ruční výběr'; Kind = 'folder'; Recommended = $true; Size = [long]0; PerUser = $false }
+            }
+        }
+        elseif ($Index) { Get-IpCandidates -Index $Index -ItemId $Item.Id })
     $cand = $null
     if ($cands.Count) {
         if ($Version) { $cand = @($cands | Where-Object Version -eq $Version) | Select-Object -First 1 }
@@ -119,7 +126,7 @@ function Resolve-IpPlanEntry {
     return [pscustomobject]@{
         Ok = $true; Item = $Item; Source = $source; Candidate = $(if ($source -eq 'nas') { $cand } else { $null })
         Version = $(if ($source -eq 'nas') { $cand.Version } else { 'winget' }); Scope = $want; Note = $note
-        CanFallback = ($source -eq 'nas' -and $wingetUsable)
+        CanFallback = ($source -eq 'nas' -and $wingetUsable); OfficeLang = $(if ($Item.Type -eq 'office') { $OfficeLang } else { '' })
     }
 }
 
@@ -274,16 +281,17 @@ function Install-IpFont {
 }
 
 function New-IpOfficeConfig {
-    param([Parameter(Mandatory)] [string] $Path, [Parameter(Mandatory)] [string] $ProductId, [string] $Language)
-    # Jazyk Office: jazyk přiřazený uživateli v okně Jazyk uživatelů, jinak podle Windows.
+    param([Parameter(Mandatory)] [string] $Path, [Parameter(Mandatory)] [string] $ProductId, [string] $Language, [string] $Channel = 'Current', [switch] $Full)
+    # Full = trvalá licence (LTSC): všechny aplikace edice, bez vynechání
+    $exclude = if ($Full) { '' } else { '<ExcludeApp ID="Access" /><ExcludeApp ID="Groove" /><ExcludeApp ID="Lync" /><ExcludeApp ID="Publisher" /><ExcludeApp ID="Teams" />' }
+    # Jazyk Office: vybraný v okně, jinak přiřazený uživateli v okně Jazyk uživatelů, jinak podle Windows.
     $langId = if ($Language -match '^[a-zA-Z]{2,3}-[a-zA-Z]{2,4}$') { $Language.ToLowerInvariant() } else { 'MatchOS' }
     $xml = @"
 <Configuration>
-  <Add OfficeClientEdition="64" Channel="Current">
+  <Add OfficeClientEdition="64" Channel="$Channel">
     <Product ID="$ProductId">
       <Language ID="$langId" />
-      <ExcludeApp ID="Access" /><ExcludeApp ID="Groove" /><ExcludeApp ID="Lync" />
-      <ExcludeApp ID="Publisher" /><ExcludeApp ID="Teams" />
+      $exclude
     </Product>
   </Add>
   <Property Name="FORCEAPPSHUTDOWN" Value="TRUE" />
@@ -346,7 +354,8 @@ function Invoke-IpWinget {
     $it = $Entry.Item
     $wargs = "install --id $($it.Winget) --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget"
     if ($it.Type -eq 'office') {
-        $cfg = Join-Path $WorkDir 'office.xml'; New-IpOfficeConfig -Path $cfg -ProductId $Settings.OfficeProductId -Language ([string]$Ctx.Lang)
+        $cfg = Join-Path $WorkDir 'office.xml'; New-IpOfficeConfig -Path $cfg -ProductId $(if ($it.OfficeProduct) { $it.OfficeProduct } else { $Settings.OfficeProductId }) -Language $(if ($Entry.OfficeLang) { $Entry.OfficeLang } else { [string]$Ctx.Lang }) -Channel $(if ($it.OfficeChannel) { $it.OfficeChannel } else { 'Current' }) -Full:([bool]$it.OfficeFull)
+        Write-IpLog -Settings $Settings -Queue $Queue -Message "  Office: $(if ($it.OfficeProduct) { $it.OfficeProduct } else { $Settings.OfficeProductId }), jazyk $(if ($Entry.OfficeLang) { $Entry.OfficeLang } elseif ($Ctx.Lang) { $Ctx.Lang } else { 'podle Windows' })"
         $wargs += " --override `"/configure $cfg`""
     }
     $scopeArg = if ($Entry.Scope -eq 'user') { ' --scope user' } else { ' --scope machine' }
@@ -389,6 +398,12 @@ function Invoke-IpWinget {
 function Invoke-IpNasInstall {
     param($Entry, $Ctx, $Settings, $Queue, $State, [string] $WorkDir)
     $it = $Entry.Item; $c = $Entry.Candidate
+    if ($it.Type -eq 'office-folder') {
+        if ($Settings.NoInteractive) { throw 'Instalátor vybírá člověk – v režimu bez práv správce to nejde. Nainstaluje ho IT.' }
+        if (-not (Test-Path -LiteralPath $c.Path)) { throw "Složka na NAS není dostupná: $($c.Path)" }
+        Start-Process explorer.exe -ArgumentList "`"$($c.Path)`""
+        return 'manual'
+    }
     Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $it.Id; Status = 'running'; Message = 'kopíruji z NAS…' }
     $local = Join-Path $WorkDir ([IO.Path]::GetFileName($c.Path))
     Copy-Item -LiteralPath $c.Path -Destination $local -Force
@@ -402,6 +417,24 @@ function Invoke-IpNasInstall {
     }
     $userScope = $Entry.Scope -eq 'user'
     $extra = [string](Get-IpValue $it.Args $(if ($kind -eq 'msi') { 'msi' } elseif ($kind -eq 'msix') { 'msix' } else { 'exe' }) '')
+
+    if ($it.Type -eq 'office-zip') {
+        # Office 2007: rozbalit do chráněné složky, spustit průvodce, po skončení se složka smaže
+        if ($Settings.NoInteractive) { throw 'Instalátor potřebuje okno průvodce, a to v režimu bez práv správce nejde. Nainstaluje ho IT.' }
+        Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $it.Id; Status = 'running'; Message = 'rozbaluji archiv…' }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $x = Join-Path $WorkDir 'x'; [IO.Compression.ZipFile]::ExtractToDirectory($local, $x)
+        $setup = @(Get-ChildItem -LiteralPath $x -Recurse -Filter 'setup.exe' -File | Sort-Object { $_.FullName.Length })[0]
+        if (-not $setup) { throw 'V archivu chybí setup.exe.' }
+        $sg = Get-AuthenticodeSignature -LiteralPath $setup.FullName
+        if ($sg.Status -in @('HashMismatch', 'NotSigned')) { throw 'setup.exe v archivu nemá platný podpis Microsoftu – z bezpečnostních důvodů se nespustí.' }
+        Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $it.Id; Status = 'attn'; Message = 'otevřelo se okno instalátoru – zadejte klíč a dokončete ho' }
+        Send-IpEvent -Queue $Queue -Data @{ Kind = 'interactive'; Id = $it.Id; On = $true }
+        try { $w = Start-IpProcess -FilePath $setup.FullName -Arguments '' -Visible $true -Silent $false -Item $it -Settings $Settings -Queue $Queue -State $State }
+        finally { Send-IpEvent -Queue $Queue -Data @{ Kind = 'interactive'; Id = $it.Id; On = $false } }
+        if ($w.TimedOut) { return 'timeout' }
+        return $w.ExitCode
+    }
 
     switch ($kind) {
         'font' { Install-IpFont -Path $local -Scope $Entry.Scope -User $Ctx.User; return 0 }
@@ -478,6 +511,8 @@ function Install-IpEntry {
 
     # Už nainstalováno ve stejné nebo novější verzi -> přeskočit.
     $inst = if ($Installed) { $Installed[$it.Id] } else { $null }
+    # Office ve vybraném jazyce, který na PC ještě není: nepřeskakovat, jazyk se doplní.
+    if ($inst -and $inst.Installed -and $Entry.OfficeLang -and -not @(Get-IpUninstallEntries | Where-Object { $_.DisplayName -match $it.Detect -and $_.DisplayName -like "* - $($Entry.OfficeLang)" }).Count) { $inst = $null }
     if ($inst -and $inst.Installed -and -not $it.Exception) {
         $sameScope = $Entry.Scope -eq 'user' -or $inst.Scope -eq 'all'
         $newer = $Entry.Source -eq 'nas' -and $inst.Version -and (Compare-IpVersion $Entry.Version $inst.Version) -gt 0 -and $Entry.Version -notmatch '^\d{4}-\d{2}-\d{2}$'
@@ -508,7 +543,7 @@ function Install-IpEntry {
             $code = if ($w.TimedOut) { 'timeout' } else { $w.Code }
         }
 
-        if ($code -eq 'manual') { return New-IpResult -Entry $Entry -Result 'Manual' -ExitCode 0 -Message 'archiv rozbalen a složka otevřena – dokončete instalaci ručně' -Started $started -Source $source }
+        if ($code -eq 'manual') { return New-IpResult -Entry $Entry -Result 'Manual' -ExitCode 0 -Message $(if ($it.Type -eq 'office-folder') { 'složka otevřena – spusťte instalátor patřící uživateli' } else { 'archiv rozbalen a složka otevřena – dokončete instalaci ručně' }) -Started $started -Source $source }
         if ($code -eq 'timeout') {
             $p = [pscustomobject]@{ Title = "$($it.Name): instalace nedoběhla"; What = 'Instalátor se nedokončil v časovém limitu a byl ukončen. Nejspíš čekal na odpověď v okně, které nebylo vidět.'; Tried = 'Hlídání oken a časový limit.'; Check = @('Klikněte na Zkusit znovu – instalátor se tentokrát spustí s viditelným oknem.', 'Pokud se okno objeví, dokončete průvodce.') }
             return New-IpResult -Entry $Entry -Result 'Failed' -ExitCode $null -Message 'časový limit' -Problem $p -Started $started -Source $source

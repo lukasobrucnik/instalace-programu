@@ -4,11 +4,20 @@
     { "id": "zaklad", "name": "Povinný základ" },
     { "id": "kancelar", "name": "Kancelář a komunikace" },
     { "id": "ms365", "name": "Microsoft 365" },
+    { "id": "msoffice", "name": "Microsoft Office (trvalé licence)" },
     { "id": "grafika", "name": "Grafika a multimédia" },
     { "id": "sprava", "name": "IT a správa" },
     { "id": "technicke", "name": "Technické programy" },
     { "id": "firemni", "name": "Firemní aplikace" },
     { "id": "vyvoj", "name": "Vývoj a nástroje" }
+  ],
+
+  "officeLanguages": [
+    { "id": "cs-cz", "name": "CZ – čeština" },
+    { "id": "sk-sk", "name": "SK – slovenština" },
+    { "id": "pl-pl", "name": "PL – polština" },
+    { "id": "hu-hu", "name": "HU – maďarština" },
+    { "id": "en-us", "name": "ENG – angličtina" }
   ],
 
   "bundles": [
@@ -20,7 +29,7 @@
   ],
 
   "excludeFolders": [
-    { "path": "Office20*", "reason": "osobní instalátory Office vázané na konkrétního uživatele nebo PC – instaluje IT ručně" },
+    { "path": "Office20[12]*", "reason": "osobní instalátory Office vázané na konkrétního uživatele nebo PC a instalátory mimo Microsoft – Office 2016 až 2024 se instaluje originálním nástrojem Microsoftu (kategorie Microsoft Office)" },
     { "path": "SOLIDWORKS*", "reason": "licencovaný CAD – instaluje IT ručně" },
     { "path": "BIOS*", "reason": "aktualizace BIOSu konkrétního modelu" },
     { "path": "*Portable*", "reason": "přenosné verze – neinstalují se" },
@@ -129,6 +138,47 @@
       "winget": "Microsoft.OneDrive", "sources": ["winget"], "scope": "both", "recommended": "user",
       "why": "Doporučeno pro uživatele: OneDrive se standardně instaluje do profilu a sám se aktualizuje.",
       "detect": "^Microsoft OneDrive"
+    },
+
+    {
+      "id": "office2024ltsc", "name": "Office 2024 LTSC / Professional Plus", "category": "msoffice", "type": "office",
+      "officeProduct": "ProPlus2024Volume", "officeChannel": "PerpetualVL2024", "officeFull": true,
+      "winget": "Microsoft.Office", "sources": ["winget"], "scope": "machine",
+      "why": "Originální instalace od Microsoftu (Office Deployment Tool) pro celý počítač ve zvoleném jazyce. Licence není součástí – po instalaci zadejte multilicenční klíč.",
+      "detect": "^Microsoft Office (LTSC|Professional Plus).*2024", "closeProcesses": ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK"]
+    },
+    {
+      "id": "office2024", "name": "Office 2024 pro domácnosti a podnikatele", "category": "msoffice", "type": "office",
+      "officeProduct": "HomeBusiness2024Retail", "officeChannel": "Current",
+      "winget": "Microsoft.Office", "sources": ["winget"], "scope": "machine",
+      "why": "Originální instalace od Microsoftu (Office Deployment Tool) pro celý počítač ve zvoleném jazyce. Licence není součástí – aktivuje se klíčem nebo účtem uživatele.",
+      "detect": "^Microsoft Office (?!LTSC|Professional Plus).*2024", "closeProcesses": ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK"]
+    },
+    {
+      "id": "office2019", "name": "Office 2019 pro domácnosti a podnikatele", "category": "msoffice", "type": "office",
+      "officeProduct": "HomeBusiness2019Retail", "officeChannel": "Current",
+      "winget": "Microsoft.Office", "sources": ["winget"], "scope": "machine",
+      "why": "Originální instalace od Microsoftu (Office Deployment Tool) pro celý počítač ve zvoleném jazyce. Licence není součástí – aktivuje se klíčem nebo účtem uživatele. Microsoft ho už nepodporuje (od října 2025).",
+      "detect": "^Microsoft Office.*2019", "closeProcesses": ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK"]
+    },
+    {
+      "id": "office2016", "name": "Office 2016 pro domácnosti a podnikatele", "category": "msoffice", "type": "office",
+      "officeProduct": "HomeBusinessRetail", "officeChannel": "Current",
+      "winget": "Microsoft.Office", "sources": ["winget"], "scope": "machine",
+      "why": "Originální instalace od Microsoftu (Office Deployment Tool) pro celý počítač ve zvoleném jazyce. Licence není součástí – aktivuje se klíčem nebo účtem uživatele. Microsoft ho už nepodporuje (od října 2025).",
+      "detect": "^Microsoft Office.*2016", "closeProcesses": ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK"]
+    },
+    {
+      "id": "office2013", "name": "Office 2013 (osobní instalátory, CZ)", "category": "msoffice", "type": "office-folder",
+      "folder": "Office2013", "interactive": true, "sources": ["nas"], "scope": "machine",
+      "why": "Otevře složku na NAS – spusťte jen instalátor patřící tomuto uživateli (každý má vlastní licenci). Jen čeština. Microsoft ho nepodporuje od dubna 2023.",
+      "detect": "^Microsoft Office.*2013"
+    },
+    {
+      "id": "office2007", "name": "Office 2007 Enterprise (CZ)", "category": "msoffice", "type": "office-zip",
+      "match": "^Office2007/Office 2007[^/]*\\.zip$", "versionRegex": "Office (2007)", "interactive": true, "sources": ["nas"], "scope": "machine",
+      "why": "Rozbalí archiv a spustí průvodce – klíč zadáte v průvodci. Jen čeština. Microsoft ho nepodporuje od října 2017, na PC s internetem nebezpečné.",
+      "detect": "^Microsoft Office Enterprise 2007", "closeProcesses": ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK"]
     },
 
     {

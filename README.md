@@ -71,6 +71,23 @@ Tlačítko **Záloha uživatele** v horní liště.
   zálohy nepoužívá (SYSTEM nemá zápis na NAS).
 - Spuštěný prohlížeč okno nabídne zavřít (otevřené soubory by nešly zkopírovat).
 
+## Microsoft Office a jazyk
+
+| Vydání | Jak se instaluje | Jazyk |
+|---|---|---|
+| Microsoft 365 Apps | Office Deployment Tool (winget) | CZ, SK, PL, HU, ENG |
+| Office 2024 LTSC / Professional Plus | Office Deployment Tool, `ProPlus2024Volume` | CZ, SK, PL, HU, ENG |
+| Office 2024, 2019, 2016 pro domácnosti a podnikatele | Office Deployment Tool | CZ, SK, PL, HU, ENG |
+| Office 2013 | otevře složku na NAS, instalátor uživatele vybere IT | podle instalátoru (CZ) |
+| Office 2007 Enterprise | rozbalí ZIP z NAS a spustí průvodce | CZ |
+| ONLYOFFICE, LibreOffice | z NAS, jinak winget | vícejazyčné |
+
+- Jazyk se vybírá ve sloupci Verze (výchozí podle uživatele / Windows), na příkazové řádce `-OfficeLanguage`.
+- Licence není součástí, aktivuje se klíčem nebo účtem. Osobní instalátory na NAS aplikace nespouští.
+- Na jednom PC má být jen jedno vydání Office, aplikace na víc vydání upozorní.
+- Office 2016, 2019, 2013 a 2007 už Microsoft nepodporuje.
+- Edice a jazyky: `config/catalog.json` (`officeLanguages`, `officeProduct`, `officeChannel`, `folder`).
+
 ## Vyčištění PC
 
 Tlačítko **Vyčistit PC** v horní liště. Jen správce (bez práv správce je seznam jen k prohlížení).
@@ -83,7 +100,9 @@ Tlačítko **Vyčistit PC** v horní liště. Jen správce (bez práv správce j
 | Software výrobce | Lenovo Vantage, Dell Command / SupportAssist, HP Support Assistant, MyASUS… | jde, ale **výrazně se nedoporučuje** |
 | Technicky nezbytné | ovladače, Visual C++, .NET, WebView2, Edge, Store, zabezpečení, povinné programy z katalogu | jde, ale **výrazně se nedoporučuje** |
 
-- Předem není vybráno nic. Rychlý výběr: *365 jen cizí jazyky* (ponechá jazyk Windows), *365 všechny jazyky*,
+- Předem jsou zaškrtnuté všechny nepotřebné programy, ostatní skupiny ne. Políčko *Přidat / odebrat vše* nad
+  nepotřebnými a nad ostatními programy přepne celou skupinu. Bez závěrečného potvrzení se nic neodinstaluje.
+- Rychlý výběr: *365 jen cizí jazyky* (ponechá jazyk Windows), *365 všechny jazyky*,
   *Všechny nepotřebné*. Rychlý výběr nikdy nevybere poslední dvě skupiny ani trvalou licenci Office; *všechny jazyky*
   nevyberou ani firemní edici (Business / Enterprise).
 - Při zaškrtnutí nedoporučené položky vyskočí upozornění s důsledky, závěrečné potvrzení ji vypíše znovu
@@ -155,6 +174,7 @@ InstalaceProgramu.ps1 -NoGui                     povinný základ bez okna
 InstalaceProgramu.ps1 -Bundle kancelar           povinný základ + balíček
 InstalaceProgramu.ps1 -Items 7zip,libreoffice -Scope user
 InstalaceProgramu.ps1 -Bundle novy-pc -DryRun    jen vypíše plán, nic neinstaluje
+InstalaceProgramu.ps1 -Items office2024 -OfficeLanguage sk-sk   Office ve zvoleném jazyce
 InstalaceProgramu.ps1 -Scan                      co skript na NAS našel
 InstalaceProgramu.ps1 -CleanupReport             co nabízí okno Vyčištění PC (nic neodinstaluje)
 InstalaceProgramu.ps1 -LanguageReport            uživatelé PC, doménový/místní, jazyk, návrh z AD
@@ -254,7 +274,8 @@ Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to 
 
 - **3.3 (2026-12-01)** – okno Vyčištění PC (předinstalovaný Microsoft 365 v různých jazycích a nepotřebné programy,
   upozornění u softwaru výrobce a nezbytných součástí), `-CleanupReport`. AnyDesk už není povinný základ – je jen
-  volitelný (IT a správa) a není v žádném balíčku.
+  volitelný (IT a správa) a není v žádném balíčku. Microsoft Office 2007 až 2024 v katalogu a výběr jazyka Office
+  (CZ, SK, PL, HU, ENG), `-OfficeLanguage`.
 - **3.2 (2026-11-24)** – záloha: upozornění a návod na export hesel do CSV (Chrome, Edge, Brave, Opera,
   Firefox) před zálohou, návod na import po obnově; Firefox po obnově použije obnovený profil i na PC
   s jinou cestou instalace.

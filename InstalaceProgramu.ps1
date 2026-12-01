@@ -38,10 +38,13 @@
     jazyk Windows a formáty. Prázdný řetězec '' přiřazení zruší.
 .PARAMETER ForUser
     DOMENA\login, SID nebo default (= noví uživatelé). Pro -SetLanguage.
+.PARAMETER OfficeLanguage
+    Jazyk Microsoft 365 / Office: cs-cz, sk-sk, pl-pl, hu-hu, en-us (výchozí: podle uživatele / Windows).
 
 .NOTES
     Verze 3.3 (2026-12-01) – nové okno Vyčištění PC (předinstalovaný Microsoft 365 v různých jazycích, nepotřebné
-    programy; u softwaru výrobce a nezbytných součástí upozornění), AnyDesk je jen volitelný.
+    programy; u softwaru výrobce a nezbytných součástí upozornění), AnyDesk je jen volitelný, Microsoft Office
+    2007 až 2024 a výběr jazyka Office (CZ, SK, PL, HU, ENG).
     Verze 3.2 (2026-11-24) – záloha: export / import hesel prohlížečů (CSV), Firefox po obnově použije obnovený profil.
     Verze 3.1 (2026-11-24) – nové okno Záloha uživatele (záloha / obnova plochy, dokumentů, stažených
     souborů a profilů prohlížečů), technické údaje v okně O instalátoru, změna adresy backendu, odlehčení
@@ -75,7 +78,8 @@ param(
     [switch] $LanguageReport,
     [switch] $CleanupReport,
     [string] $SetLanguage,
-    [string[]] $ForUser = @()
+    [string[]] $ForUser = @(),
+    [string] $OfficeLanguage = ''
 )
 $ErrorActionPreference = 'Stop'
 $exit = @{ Ok = 0; Failed = 1; BadInput = 2; Reboot = 3010 }
@@ -263,6 +267,7 @@ try {
             }
             foreach ($x in $Items) { if (-not $catalog.ById.ContainsKey($x)) { throw "Neznámý program '$x'." }; if (-not $ids.Contains($x)) { $ids.Add($x) } }
 
+            if ($OfficeLanguage -and @($catalog.OfficeLanguages | ForEach-Object Id) -notcontains $OfficeLanguage.ToLowerInvariant()) { throw "Neznámý jazyk Office '$OfficeLanguage'. Dostupné: $(($catalog.OfficeLanguages | ForEach-Object Id) -join ', ')" }
             Write-Host 'Kontroluji NAS, internet a obsah NAS…' -ForegroundColor Cyan
             $user = Get-IpLoggedOnUser; $winget = Find-IpWinget
             $nas = Test-IpNas -Settings $settings; $net = Test-IpInternet -Settings $settings
@@ -281,7 +286,7 @@ try {
             foreach ($id in $ids) {
                 $it = $catalog.ById[$id]
                 $sc = if ($Scope -eq 'rec') { '' } elseif ($Scope -eq 'user' -and $it.Scope -ne 'machine') { 'user' } else { 'all' }
-                $p = Resolve-IpPlanEntry -Item $it -Index $index -Ctx $ctx -Scope $sc
+                $p = Resolve-IpPlanEntry -Item $it -Index $index -Ctx $ctx -Scope $sc -OfficeLang $OfficeLanguage.ToLowerInvariant()
                 if ($p.Ok) { $plan.Add($p); Write-Host ('  {0,-26} {1,-7} {2,-14} pro {3}{4}' -f $it.Name, $p.Source, $p.Version, $(if ($p.Scope -eq 'user') { $user.Short } else { 'všechny' }), $(if ($p.Note) { "  ($($p.Note))" } else { '' })) }
                 else { $failed++; Write-Host ('  {0,-26} NENAINSTALUJE SE: {1}' -f $it.Name, $p.Reason) -ForegroundColor Red }
             }

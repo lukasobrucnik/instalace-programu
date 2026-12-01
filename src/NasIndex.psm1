@@ -56,10 +56,12 @@ function Read-IpCatalog {
             CloseProcesses = @(Get-IpValue $it 'closeProcesses' @()); Dialogs = @(Get-IpValue $it 'dialogs' @())
             Shortcut = [string](Get-IpValue $it 'shortcut' ''); Pin = [bool](Get-IpValue $it 'pin' $false)
             TrustCertificates = [bool](Get-IpValue $it 'trustCertificates' $false); Notes = [string](Get-IpValue $it 'notes' '')
+            OfficeProduct = [string](Get-IpValue $it 'officeProduct' ''); OfficeChannel = [string](Get-IpValue $it 'officeChannel' 'Current')
+            OfficeFull = [bool](Get-IpValue $it 'officeFull' $false); Folder = [string](Get-IpValue $it 'folder' '')
             Exception = $false
         }
         if ($o.Scope -notin @('machine', 'both')) { $errors.Add("Položka '$id': scope musí být 'machine' nebo 'both'.") }
-        if (-not $o.Match -and -not $o.Winget) { $errors.Add("Položka '$id': chybí 'match' i 'winget' – nemá odkud se instalovat.") }
+        if (-not $o.Match -and -not $o.Winget -and -not $o.Folder) { $errors.Add("Položka '$id': chybí 'match' i 'winget' – nemá odkud se instalovat.") }
         $items.Add($o); $byId[$id] = $o
     }
     $bundles = foreach ($b in @(Get-IpValue $j 'bundles' @())) {
@@ -69,6 +71,7 @@ function Read-IpCatalog {
     }
     if ($errors.Count -gt 0) { throw ("Chyba v katalogu ($Path):`n - " + ($errors -join "`n - ")) }
     return [pscustomobject]@{
+        OfficeLanguages = @(Get-IpValue $j 'officeLanguages' @() | ForEach-Object { [pscustomobject]@{ Id = ([string]$_.id).ToLowerInvariant(); Name = [string]$_.name } })
         Categories = $cats; Bundles = @($bundles); Items = $items.ToArray(); ById = $byId
         ExcludeFolders = @(Get-IpValue $j 'excludeFolders' @()); ExcludeFiles = @(Get-IpValue $j 'excludeFiles' @())
     }

@@ -142,7 +142,7 @@ function Invoke-IpBrokerRequest {
     $id = [guid]::NewGuid().ToString('N')
     $req = [ordered]@{
         Id = $id; Created = (Get-Date).ToString('o')
-        Items = @($Plan | ForEach-Object { [ordered]@{ Id = $_.Item.Id; Version = $(if ($_.Source -eq 'nas') { [string]$_.Version } else { '' }); Scope = [string]$_.Scope } })
+        Items = @($Plan | ForEach-Object { [ordered]@{ Id = $_.Item.Id; Version = $(if ($_.Source -eq 'nas') { [string]$_.Version } else { '' }); Scope = [string]$_.Scope; OfficeLang = [string]$_.OfficeLang } })
     }
     $reqFile = Join-Path $paths.Requests "$id.json"
     $cancelFile = Join-Path $paths.Requests "$id.cancel"
@@ -360,7 +360,8 @@ function Invoke-IpBrokerJob {
         else {
             $scope = if ([string]$ri.Scope -in @('all', 'user')) { [string]$ri.Scope } else { '' }
             $ver = if ([string]$ri.Version -match '^[\w.,\- ]{0,64}$') { [string]$ri.Version } else { '' }
-            $pe = Resolve-IpPlanEntry -Item $it -Index $Index -Ctx $ctx -Version $ver -Scope $scope
+            $ol = [string](Get-IpValue $ri 'OfficeLang' ''); if (@($Catalog.OfficeLanguages | ForEach-Object Id) -notcontains $ol) { $ol = '' }
+            $pe = Resolve-IpPlanEntry -Item $it -Index $Index -Ctx $ctx -Version $ver -Scope $scope -OfficeLang $ol
             if ($pe.Ok) { $plan.Add($pe) } else { $fail = $pe.Reason }
         }
         if ($fail) {
