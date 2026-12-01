@@ -515,7 +515,7 @@ function Invoke-IpLanguageChanges {
         if ($Machine) {
             $sl = [string](Get-IpValue $Machine 'SystemLocale' '')
             if ($sl) {
-                try { Set-WinSystemLocale -SystemLocale $sl; $reboot = $true; & $log 'Success' "Jazyk systému pro programy bez Unicode: $sl (projeví se po restartu)." }
+                try { Set-WinSystemLocale -SystemLocale $sl -ErrorAction Stop; $reboot = $true; & $log 'Success' "Jazyk systému pro programy bez Unicode: $sl (projeví se po restartu)." }
                 catch { & $log 'Error' "Jazyk systému $sl nejde nastavit: $($_.Exception.Message)" }
             }
             $tz = [string](Get-IpValue $Machine 'TimeZone' '')

@@ -283,7 +283,7 @@ function Invoke-IpNasScan {
                     $meta = Get-IpFileMeta -File $f; $readMeta++
                     Send-IpEvent -Queue $Queue -Data @{ Kind = 'scan'; Message = "Čtu metadata: $rel" }
                 }
-                $newMeta[$key] = $meta
+                if ([string]$meta.Kind -ne 'msi' -or $meta.Product) { $newMeta[$key] = $meta }   # nepřečtené MSI příště zkusit znovu
                 $ver = Resolve-IpVersion -Item $hit -Rel $rel -Meta $meta -Modified $f.LastWriteTime
                 $base | Add-Member -NotePropertyMembers @{
                     ItemId = $hit.Id; Kind = [string]$meta.Kind; Product = [string]$meta.Product; Company = [string]$meta.Company
@@ -293,6 +293,13 @@ function Invoke-IpNasScan {
                 $cands[$hit.Id].Add($base)
             }
         }
+    }
+
+    # NAS vypadl během prohledávání: neúplný výsledek nepřepíše dobrý uložený index.
+    if ($old -and @($roots | Where-Object { $_.Reachable -and -not (Test-Path -LiteralPath $_.Path -ErrorAction SilentlyContinue) }).Count) {
+        Send-IpEvent -Queue $Queue -Data @{ Kind = 'scan'; Message = 'NAS během prohledávání vypadl – použit uložený index.' }
+        $old | Add-Member -NotePropertyName FromCache -NotePropertyValue $true -Force
+        return (ConvertFrom-IpIndexJson $old)
     }
 
     # Seřazení: nejnovější verze první; u stejné verze vyhraje pořadí 'rank', pak preferovaná přípona, pak novější soubor.
@@ -329,7 +336,7 @@ function Invoke-IpNasScan {
     }
 
     $index = [pscustomobject]@{
-        ScannedAt = Get-Date; Roots = $roots; FromCache = $false; Items = $items; MetaSchema = $script:MetaSchema
+        ScannedAt = [DateTime]::Now; Roots = $roots; FromCache = $false; Items = $items; MetaSchema = $script:MetaSchema
         Excluded = $excluded.ToArray(); ExcludedFolders = $exFolders.ToArray(); Unrecognized = $unrec.ToArray(); Meta = $newMeta
         Stats = @{ Files = $files; Recognized = $items.Count; Multi = @($items.Values | Where-Object { @($_).Count -gt 1 }).Count; ReadMeta = $readMeta; Seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
     }
@@ -343,7 +350,8 @@ function Invoke-IpNasScan {
 function ConvertTo-IpDate {
     # ConvertTo-Json ve Windows PowerShell 5.1 ukládá datum jako "\/Date(ms)\/".
     param($Value)
-    if ($Value -is [datetime]) { return $Value }
+    if ($Value -is [datetime]) { return $Value.ToLocalTime() }
+    if ($Value -and $Value.PSObject.Properties['value']) { return (ConvertTo-IpDate $Value.value) }   # starší index (Get-Date s přidanými vlastnostmi)
     if ("$Value" -match 'Date\((-?\d+)') { return [DateTimeOffset]::FromUnixTimeMilliseconds([long]$Matches[1]).LocalDateTime }
     try { return [datetime]$Value } catch { return [datetime]::MinValue }
 }

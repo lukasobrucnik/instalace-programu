@@ -70,6 +70,7 @@ Tlačítko **Záloha uživatele** v horní liště.
 - Bez práv správce jen vlastní profil (pod vlastním účtem a jeho právy na NAS). Systémová úloha se pro
   zálohy nepoužívá (SYSTEM nemá zápis na NAS).
 - Spuštěný prohlížeč okno nabídne zavřít (otevřené soubory by nešly zkopírovat).
+- Před zálohou a obnovou se ověří volné místo v cíli; během nich nejde spustit instalaci.
 
 ## Microsoft Office a jazyk
 
@@ -266,7 +267,8 @@ tools/Test-Broker.ps1     ověření na PC (spouštět jako běžný uživatel)
 src/Gui.psm1, MainWindow.xaml   okno
 tools/                    pomůcky pro správce a vývoj (BOM, zástupce, testy)
 ```
-Logy: `C:\ProgramData\InstalaceProgramu\Logs`. Soubory `.ps1/.psm1` musí být v UTF-8 s BOM
+Logy: `C:\ProgramData\InstalaceProgramu\Logs`; při spuštění jako správce se mažou logy starší než `logKeepDays` (365)
+a zbytky pracovních složek starší než `tempKeepDays` (2) dny. Soubory `.ps1/.psm1` musí být v UTF-8 s BOM
 (`tools\Add-Bom.ps1`) a v řetězcích v uvozovkách "" se nesmí používat české „“ – PowerShell je bere jako konec řetězce.
 Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to od v3.1 hlídá sám).
 
@@ -275,7 +277,10 @@ Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to 
 - **3.3 (2026-12-01)** – okno Vyčištění PC (předinstalovaný Microsoft 365 v různých jazycích a nepotřebné programy,
   upozornění u softwaru výrobce a nezbytných součástí), `-CleanupReport`. AnyDesk už není povinný základ – je jen
   volitelný (IT a správa) a není v žádném balíčku. Microsoft Office 2007 až 2024 v katalogu a výběr jazyka Office
-  (CZ, SK, PL, HU, ENG), `-OfficeLanguage`.
+  (CZ, SK, PL, HU, ENG), `-OfficeLanguage`. Kontrola místa před zálohou, úklid starých logů. Opraveno: porovnání
+  verzí (10.0 bylo starší než 9.0), chybové kódy instalací pro uživatele, neúplná záloha na českých Windows hlásila
+  0 chyb, cesta AnyDesku, ztracené řádky logu, návrat NAS po výpadku, `-Items a,b` přes `-File`, okno zaseknuté
+  po pádu úlohy, podvržená plocha při kopírování zástupce.
 - **3.2 (2026-11-24)** – záloha: upozornění a návod na export hesel do CSV (Chrome, Edge, Brave, Opera,
   Firefox) před zálohou, návod na import po obnově; Firefox po obnově použije obnovený profil i na PC
   s jinou cestou instalace.

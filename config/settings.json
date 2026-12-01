@@ -18,6 +18,8 @@
   "minFreeGb": 5,
   "blockFreeGb": 1,
   "sophosMaxAgeDays": 90,
+  "logKeepDays": 365,
+  "tempKeepDays": 2,
   "officeProductId": "O365BusinessRetail",
   "languageForAll": true,
   "profileDeleteForAll": false

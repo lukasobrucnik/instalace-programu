@@ -128,6 +128,10 @@ function Get-IpUserShellFolders {
                 if (-not $v) { continue }
                 # %USERPROFILE% patří uživateli, ne účtu, pod kterým běží aplikace.
                 $p = [regex]::Replace([string]$v, '%USERPROFILE%', ($ProfilePath -replace '\$', '$$$$'), 'IgnoreCase')
+                if ($p -match '%USERNAME%') {
+                    $un = try { ((New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1] } catch { Split-Path -Leaf $ProfilePath }
+                    $p = [regex]::Replace($p, '%USERNAME%', ($un -replace '\$', '$$$$'), 'IgnoreCase')
+                }
                 if ($p -match '%') { $p = [Environment]::ExpandEnvironmentVariables($p) }
                 $h[$f.Id] = $p.TrimEnd('\')
             }
@@ -307,7 +311,8 @@ function Invoke-IpRobocopy {
     $bytes = [long]0; $count = 0; $failed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $cancelled = $false; $last = [Diagnostics.Stopwatch]::StartNew(); $file = ''
     $rxFile = [regex]'^\s*(?:[^\d\\:]*?)\s+(\d+)\s+((?:[A-Za-z]:\\|\\\\).+)$'
-    $rxErr = [regex]'ERROR\s+\d+\s+\(0x[0-9A-Fa-f]+\)\s+[^\\]*?((?:[A-Za-z]:\\|\\\\).+?)\s*$'
+    # bez slova ERROR – české Windows hlásí CHYBA
+    $rxErr = [regex]'\s\d+\s+\(0x[0-9A-Fa-f]{8}\)\s+[^\\]*?((?:[A-Za-z]:\\|\\\\).+?)\s*$'
     $pending = $p.StandardOutput.ReadLineAsync()
     while ($true) {
         if (-not $pending.Wait(400)) {
@@ -352,14 +357,14 @@ function Get-IpSkipDirOptions { param([string[]] $Dirs)
 function Set-IpBackupAcl {
     # Zálohu (hesla, klíče) smí číst jen SYSTEM, správci, ten, kdo zálohuje, a vlastník dat.
     param([Parameter(Mandatory)] [string] $Path, [string[]] $Sids)
-    $acl = Get-Acl -LiteralPath $Path
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($r in @($acl.Access)) { [void]$acl.RemoveAccessRule($r) }
     $inh = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
     foreach ($s in @(@('S-1-5-18', 'S-1-5-32-544') + $Sids | Where-Object { $_ } | Select-Object -Unique)) {
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $s), 'FullControl', $inh, 'None', 'Allow')))
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
 }
 
 function Save-IpManifest { param([string] $Dir, $Manifest)
@@ -377,6 +382,34 @@ function ConvertTo-IpSafeName { param([string] $Text)
 }
 
 #endregion
+
+function Get-IpFreeSpace {
+    <#
+    .SYNOPSIS
+        Volné místo (bajty) pro složku na disku i na NAS; složka ještě nemusí existovat. -1 = nejde zjistit (i po časovém limitu).
+    #>
+    param([Parameter(Mandatory)] [string] $Path, [int] $Seconds = 5)
+    if (-not ('InstalaceProgramu.DiskNative' -as [type])) {
+        Add-Type -Namespace InstalaceProgramu -Name DiskNative -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool GetDiskFreeSpaceEx(string d, out ulong free, out ulong total, out ulong totalFree);'
+    }
+    # v samostatném vláknu: nedostupný server by okno zablokoval na desítky sekund
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+            param($p)
+            for ($d = $p.TrimEnd('\'); $d; $d = [IO.Path]::GetDirectoryName($d)) {
+                $a = [uint64]0; $b = [uint64]0; $c = [uint64]0
+                if ([InstalaceProgramu.DiskNative]::GetDiskFreeSpaceEx($d.TrimEnd('\') + '\', [ref]$a, [ref]$b, [ref]$c)) { return [long]$a }
+            }
+            return [long]-1
+        }).AddArgument($Path)
+    try {
+        $h = $ps.BeginInvoke()
+        if (-not $h.AsyncWaitHandle.WaitOne($Seconds * 1000)) { return [long]-1 }
+        $r = @($ps.EndInvoke($h)); $ps.Dispose()
+        if ($r.Count) { return [long]$r[0] }
+    } catch { }
+    return [long]-1
+}
 
 #region Záloha
 
@@ -426,6 +459,8 @@ function Invoke-IpUserBackup {
         $dest = Join-Path $Target ('{0}_{1}_{2:yyyyMMdd-HHmm}' -f [Environment]::MachineName, (ConvertTo-IpSafeName $u.Short), (Get-Date))
         if (Test-Path -LiteralPath $dest) { $dest += '-' + [guid]::NewGuid().ToString('N').Substring(0, 4) }
         New-Item -ItemType Directory -Path $dest | Out-Null
+        # přístup omezit hned (během kopírování a při přerušení), na konci se ověří znovu
+        try { Set-IpBackupAcl -Path $dest -Sids @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, $u.Sid) } catch { }
         $logFile = Join-Path $dest '_robocopy.log'
         $os = try { $c = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; "$($c.Caption) $($c.Version)" } catch { [Environment]::OSVersion.VersionString }
         $man = [ordered]@{
@@ -458,7 +493,7 @@ function Invoke-IpUserBackup {
                 $files = @()
                 if ($it.Group -eq 'browser' -and $x.Mode -eq 'bookmarks') {
                     $opt = @($opt | Where-Object { $_ -ne '/E' }) + @('/S')
-                    if ($it.Kind -eq 'firefox') { $files = @('places.sqlite', 'favicons.sqlite', '*.jsonlz4', 'profiles.ini', 'installs.ini'); $opt += '/LEV:4' }
+                    if ($it.Kind -eq 'firefox') { $files = @('places.sqlite', 'places.sqlite-wal', 'favicons.sqlite', 'favicons.sqlite-wal', '*.jsonlz4', 'profiles.ini', 'installs.ini'); $opt += '/LEV:4' }
                     else { $files = @('Bookmarks', 'Bookmarks.bak'); $opt += '/LEV:2' }
                 }
                 elseif ($it.Kind -eq 'chromium') { $opt += Get-IpSkipDirOptions $script:ChromiumSkip }
@@ -735,7 +770,7 @@ function Invoke-IpUserRestore {
                             if (-not $sp) { $sp = @(Get-ChildItem -LiteralPath $src -Recurse -Filter 'places.sqlite' -File | Sort-Object Length -Descending | Select-Object -First 1 | ForEach-Object { $_.DirectoryName })[0] }
                             if (-not $sp) { throw 'v záloze nejsou záložky Firefoxu (places.sqlite)' }
                             foreach ($n in 'places.sqlite', 'places.sqlite-wal', 'favicons.sqlite', 'favicons.sqlite-wal') { [void](Rename-IpAside -Path (Join-Path $tp $n)) }
-                            $rc = Invoke-IpRobocopy -Source $sp -Dest $tp -Files @('places.sqlite', 'favicons.sqlite') -Options @('/COPY:DAT', '/XJ') -LogFile $logFile -OnProgress $onp -State $State
+                            $rc = Invoke-IpRobocopy -Source $sp -Dest $tp -Files @('places.sqlite', 'places.sqlite-wal', 'favicons.sqlite', 'favicons.sqlite-wal') -Options @('/COPY:DAT', '/XJ') -LogFile $logFile -OnProgress $onp -State $State
                             if (Test-Path -LiteralPath (Join-Path $sp 'bookmarkbackups')) { [void](Invoke-IpRobocopy -Source (Join-Path $sp 'bookmarkbackups') -Dest (Join-Path $tp 'bookmarkbackups') -Options @('/E', '/COPY:DAT', '/XO') -LogFile $logFile -State $State) }
                             $note = "do profilu $(Split-Path -Leaf $tp) (původní záložky a historie odloženy)"
                         }
@@ -747,8 +782,10 @@ function Invoke-IpUserRestore {
                             $rel = $bf.DirectoryName.Substring($src.TrimEnd('\').Length).TrimStart('\')
                             $td = if ($rel) { Join-Path $dst $rel } else { $dst }
                             if (-not (Test-Path -LiteralPath $td)) { New-Item -ItemType Directory -Path $td -Force | Out-Null }
+                            # nejdřív zkopírovat, pak teprve odložit původní (výpadek NAS by jinak nechal profil bez záložek)
+                            [IO.File]::Copy($bf.FullName, (Join-Path $td 'Bookmarks.obnova'), $true)
                             [void](Rename-IpAside -Path (Join-Path $td 'Bookmarks'))
-                            [IO.File]::Copy($bf.FullName, (Join-Path $td 'Bookmarks'), $true)
+                            [IO.File]::Move((Join-Path $td 'Bookmarks.obnova'), (Join-Path $td 'Bookmarks'))
                             $n++; $r.Size += $bf.Length
                         }
                         if (-not $n) { throw 'v záloze nejsou záložky (soubor Bookmarks)' }
@@ -759,7 +796,7 @@ function Invoke-IpUserRestore {
                 $doneBytes += [Math]::Max($rc.Bytes, [Math]::Max(0, $sz))
                 $r.Size = $rc.Bytes
                 if ($rc.Cancelled) { $r.Result = 'cancel'; $r.Message = 'zastaveno' }
-                elseif ($rc.Code -ge 16) { throw "robocopy skončil chybou $($rc.Code) – log: $logFile" }
+                elseif ($rc.Code -ge 16) { throw "robocopy skončil chybou $($rc.Code) – log: $logFile$(if ($note) { " · $note" })" }
                 elseif ($rc.Code -ge 8 -or $rc.Failed.Count) { $r.Result = 'warn'; $r.Message = "$(Format-IpSize $rc.Bytes) · $($rc.Failed.Count) souborů nešlo zapsat (log: $logFile)" }
                 elseif ($rc.Files -eq 0) { $r.Result = 'ok'; $r.Message = 'vše už je na tomto PC (stejné nebo novější soubory)' }
                 else { $r.Result = 'ok'; $r.Message = "$(Format-IpSize $rc.Bytes), $($rc.Files) souborů" }
@@ -790,5 +827,5 @@ function Format-IpSize { param([long] $Bytes)
 
 Export-ModuleMember -Function @(
     'Get-IpBackupUsers', 'Get-IpUserShellFolders', 'Get-IpBackupItems', 'Measure-IpFolder', 'Get-IpRunningBrowsers', 'Stop-IpUserBrowsers',
-    'Invoke-IpUserBackup', 'Read-IpBackupManifest', 'Get-IpBackups', 'Invoke-IpUserRestore', 'Format-IpSize'
+    'Invoke-IpUserBackup', 'Read-IpBackupManifest', 'Get-IpBackups', 'Invoke-IpUserRestore', 'Format-IpSize', 'Get-IpFreeSpace'
 )

@@ -82,6 +82,9 @@ param(
     [string] $OfficeLanguage = ''
 )
 $ErrorActionPreference = 'Stop'
+# powershell -File předá a,b jako jeden text
+$Items = @($Items | ForEach-Object { $_ -split ',' } | ForEach-Object Trim | Where-Object { $_ })
+$ForUser = @($ForUser | ForEach-Object { $_ -split ',' } | ForEach-Object Trim | Where-Object { $_ })
 $exit = @{ Ok = 0; Failed = 1; BadInput = 2; Reboot = 3010 }
 # Cesty až tady: ve Windows PowerShell 5.1 bývá $PSScriptRoot ve výchozích hodnotách param() prázdný.
 $scriptPath = @($PSCommandPath, $MyInvocation.MyCommand.Path) | Where-Object { $_ } | Select-Object -First 1
@@ -174,7 +177,7 @@ try {
         $pass = @($PSBoundParameters.GetEnumerator() | ForEach-Object {
                 if ($_.Key -eq 'Elevate') { }
                 elseif ($_.Value -is [switch]) { if ($_.Value.IsPresent) { "-$($_.Key)" } }
-                elseif ($_.Value -is [array]) { "-$($_.Key) " + (($_.Value | ForEach-Object { "'$_'" }) -join ',') }
+                elseif ($_.Value -is [array]) { "-$($_.Key) " + ('"' + ($_.Value -join ',') + '"') }
                 else { "-$($_.Key) `"$($_.Value)`"" } }) -join ' '
         $hostArgs = "-NoProfile -STA -ExecutionPolicy Bypass " + $(if ($mode -eq 'gui' -and -not $ShowConsole) { '-WindowStyle Hidden ' } else { '-NoExit ' }) + "-File `"$unc`" $pass"
         try { Start-Process -FilePath (Get-Process -Id $PID).Path -Verb RunAs -ArgumentList $hostArgs | Out-Null; exit $exit.Ok }

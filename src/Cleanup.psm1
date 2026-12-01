@@ -32,6 +32,10 @@ function Read-IpCleanupRules {
     $rules = foreach ($r in @($j.rules)) {
         [pscustomobject]@{ Group = [string]$r.group; Name = [string](Get-IpValue $r 'name' ''); Publisher = [string](Get-IpValue $r 'publisher' ''); Appx = [string](Get-IpValue $r 'appx' ''); Why = [string](Get-IpValue $r 'why' '') }
     }
+    foreach ($r in @($rules)) {
+        foreach ($x in @($r.Name, $r.Publisher, $r.Appx) | Where-Object { $_ }) { try { [void][regex]::new($x) } catch { throw "cleanup.json: neplatný regulární výraz '$x'." } }
+        if (@($j.groups | ForEach-Object { [string]$_.id }) -notcontains $r.Group) { throw "cleanup.json: pravidlo má neznámou skupinu '$($r.Group)'." }
+    }
     $groups = foreach ($g in @($j.groups)) { [pscustomobject]@{ Id = [string]$g.id; Name = [string]$g.name; Risk = [string](Get-IpValue $g 'risk' ''); Hint = [string](Get-IpValue $g 'hint' '') } }
     return [pscustomobject]@{ Groups = @($groups); Rules = @($rules); Ignore = @(Get-IpValue $j 'ignore' @() | ForEach-Object { [string]$_ }) }
 }
@@ -146,10 +150,13 @@ function Get-IpAppxDisplayName {
 
 function Get-IpCleanupAppx {
     # Balíčky Store (jako správce pro všechny uživatele) + předzřízené pro nové uživatele. Bez součástí, které Windows odebrat nedovolí.
+    # -Name = jen jeden balíček (rychlé, při odebírání), -NoProvisioned = bez pomalého výpisu předzřízených.
+    param([string] $Name = '', [switch] $NoProvisioned)
     $admin = Test-IpAdmin
-    $pk = @(if ($admin) { Get-AppxPackage -AllUsers -ErrorAction Stop } else { Get-AppxPackage -ErrorAction Stop })
+    $flt = @{ ErrorAction = 'Stop' }; if ($admin) { $flt.AllUsers = $true }; if ($Name) { $flt.Name = $Name }
+    $pk = @(Get-AppxPackage @flt)
     $prov = @{}
-    if ($admin) { try { foreach ($p in @(Get-AppxProvisionedPackage -Online -ErrorAction Stop)) { $prov[[string]$p.DisplayName] = [string]$p.PackageName } } catch { } }
+    if ($admin -and -not $NoProvisioned) { try { foreach ($p in @(Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object { -not $Name -or $_.DisplayName -eq $Name })) { $prov[[string]$p.DisplayName] = [string]$p.PackageName } } catch { } }
     $main = @($pk | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage -and -not $_.NonRemovable -and [string]$_.SignatureKind -ne 'System' })
     foreach ($g in @($main | Group-Object Name)) {
         $p = @($g.Group | Sort-Object { try { [version]$_.Version } catch { [version]'0.0' } } -Descending)[0]
@@ -266,6 +273,8 @@ function Uninstall-IpProgram {
     if (-not $cmd) { return @('err', 'Program nemá odinstalátor.') }
     if ($Entry.NoRemove) { return @('err', 'Výrobce odinstalaci zakázal (NoRemove).') }
     if ($cmd.Kind -ne 'msi' -and [IO.Path]::IsPathRooted($cmd.File) -and -not (Test-Path -LiteralPath $cmd.File)) { return @('err', "Odinstalátor chybí: $($cmd.File)") }
+    # program bez cesty (rundll32.exe) jen ze System32, ne z aktuální složky
+    if (-not [IO.Path]::IsPathRooted($cmd.File)) { $sys = Join-Path $env:SystemRoot "System32\$($cmd.File)"; if (Test-Path -LiteralPath $sys) { $cmd.File = $sys } else { return @('err', "Odinstalátor nejde najít: $($cmd.File)") } }
     $visible = $cmd.Kind -eq 'window'
     $mins = if ($visible) { $Settings.InteractiveTimeoutMinutes } else { $Settings.SilentTimeoutMinutes }
     $code = $null
@@ -278,7 +287,7 @@ function Uninstall-IpProgram {
     else {
         if ($cmd.Kind -eq 'msi') {
             Wait-IpCleanupMsiIdle
-            $lf = Join-Path $Settings.LogDirectory ('odinstalace_{0:yyyyMMdd-HHmmss}_{1}.log' -f (Get-Date), ($Entry.Name -replace '[^\w\-]+', '_'))
+            $lf = Join-Path $Settings.LogDirectory ('odinstalace_{0:yyyyMMdd-HHmmss}_{1}.log' -f (Get-Date), (($Entry.Name -replace '[^\w\-]+', '_') -replace '^(.{60}).+$', '$1'))
             $cmd.Args += " /l*v `"$lf`""
         }
         if ($visible -and $OnNote) { & $OnNote 'Otevře se okno odinstalátoru – dokončete ho.' }
@@ -297,12 +306,12 @@ function Uninstall-IpProgram {
 function Uninstall-IpAppx {
     # Aplikace ze Store: odebere ji všem uživatelům a zruší předzřízení pro nové uživatele. Vrací @(stav, zpráva).
     param([Parameter(Mandatory)] [string] $Name)
-    $a = @(Get-IpCleanupAppx | Where-Object Name -eq $Name)[0]
+    $a = @(Get-IpCleanupAppx -Name $Name | Where-Object Name -eq $Name)[0]
     if (-not $a) { return @('ok', 'Aplikace už na počítači není.') }
-    $err = @()
-    if ($a.Provisioned) { try { [void](Remove-AppxProvisionedPackage -Online -PackageName $a.Provisioned -ErrorAction Stop) } catch { $err += $_.Exception.Message } }
+    $err = @(); $provOk = $true
+    if ($a.Provisioned) { try { [void](Remove-AppxProvisionedPackage -Online -PackageName $a.Provisioned -ErrorAction Stop) } catch { $err += $_.Exception.Message; $provOk = $false } }
     foreach ($f in $a.Full) { try { Remove-AppxPackage -Package $f -AllUsers -ErrorAction Stop } catch { $err += $_.Exception.Message } }
-    $left = @(Get-IpCleanupAppx | Where-Object Name -eq $Name)[0]
+    $left = @(Get-IpCleanupAppx -Name $Name -NoProvisioned:$provOk | Where-Object Name -eq $Name)[0]
     if (-not $left) { return @('ok', 'Odebráno všem uživatelům i pro nové uživatele.') }
     $e = if ($err.Count) { ($err[0] -split "`r?`n")[0] } else { 'aplikace je stále v seznamu' }
     if (-not $left.Full.Count -or (-not $left.Provisioned -and -not $err.Count)) { return @('warn', "Odebráno částečně: $e") }

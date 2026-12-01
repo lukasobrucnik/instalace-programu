@@ -123,6 +123,8 @@ function Get-IpSettings {
         MinFreeGb                 = [double](Get-IpValue $j 'minFreeGb' 5)
         BlockFreeGb               = [double](Get-IpValue $j 'blockFreeGb' 1)
         SophosMaxAgeDays          = [int](Get-IpValue $j 'sophosMaxAgeDays' 90)
+        LogKeepDays               = [int](Get-IpValue $j 'logKeepDays' 365)
+        TempKeepDays              = [int](Get-IpValue $j 'tempKeepDays' 2)
         OfficeProductId           = [string](Get-IpValue $j 'officeProductId' 'O365BusinessRetail')
     }
 }
@@ -195,6 +197,31 @@ function New-IpWorkFolder {
 
 #endregion
 
+function Clear-IpOldFiles {
+    <#
+    .SYNOPSIS
+        Úklid: logy starší než logKeepDays a zbytky pracovních složek instalací starší než tempKeepDays (0 = nemazat).
+        Jen správce / systémová úloha a jen vlastní složky aplikace (ProgramData). Chyba nic nezastaví.
+    #>
+    param([Parameter(Mandatory)] $Settings)
+    if (-not (Test-IpAdmin)) { return }
+    $n = 0; $d = 0
+    try {
+        if ($Settings.LogKeepDays -gt 0 -and (Test-Path -LiteralPath $Settings.LogDirectory)) {
+            $lim = (Get-Date).AddDays(-$Settings.LogKeepDays)
+            foreach ($f in @(Get-ChildItem -LiteralPath $Settings.LogDirectory -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -lt $lim)) { try { [IO.File]::Delete($f.FullName); $n++ } catch { } }
+        }
+        if ($Settings.TempKeepDays -gt 0 -and (Test-Path -LiteralPath $Settings.TempDirectory)) {
+            $lim = (Get-Date).AddDays(-$Settings.TempKeepDays)
+            # jen složky z New-IpWorkFolder: <předpona>_<12 hex>
+            foreach ($f in @(Get-ChildItem -LiteralPath $Settings.TempDirectory -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '_[0-9a-f]{12}$' -and $_.LastWriteTime -lt $lim -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })) {
+                try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -ErrorAction Stop; $d++ } catch { }
+            }
+        }
+        if ($n -or $d) { Write-IpLog -Settings $Settings -Message "Úklid: smazáno starých logů $n, zbytků pracovních složek $d." }
+    } catch { }
+}
+
 #region Události a log
 
 function Send-IpEvent {
@@ -219,7 +246,18 @@ function Write-IpLog {
             $dir = Initialize-IpSecureDirectory -Path $Settings.LogDirectory
             $script:LogFile = Join-Path $dir ('{0}_{1:yyyyMMdd}.log' -f [Environment]::MachineName, (Get-Date))
         }
-        Add-Content -LiteralPath $script:LogFile -Value $line -Encoding UTF8
+        # Log píše víc vláken a procesů najednou – krátce počkat, až ho druhý uvolní (Add-Content řádek zahodil).
+        for ($try = 1; ; $try++) {
+            try {
+                $fs = [IO.File]::Open($script:LogFile, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+                try {
+                    $by = [Text.Encoding]::UTF8.GetBytes($(if ($fs.Length) { '' } else { [string][char]0xFEFF }) + $line + "`r`n")
+                    $fs.Write($by, 0, $by.Length)
+                } finally { $fs.Dispose() }
+                break
+            }
+            catch [IO.IOException] { if ($try -ge 15) { throw }; Start-Sleep -Milliseconds 30 }
+        }
     }
     catch {
         # Log do záložní složky; když nejde ani ta, aspoň do okna.
@@ -270,9 +308,9 @@ function Compare-IpVersion {
     $y = @([regex]::Matches([string]$B, '\d+') | ForEach-Object { [long]$_.Value })
     $n = [Math]::Max($x.Count, $y.Count)
     for ($i = 0; $i -lt $n; $i++) {
-        $a = if ($i -lt $x.Count) { $x[$i] } else { 0 }
-        $b = if ($i -lt $y.Count) { $y[$i] } else { 0 }
-        if ($a -ne $b) { if ($a -gt $b) { return 1 } else { return -1 } }
+        $va = if ($i -lt $x.Count) { $x[$i] } else { [long]0 }   # ne $a / $b: to jsou parametry [string] $A / $B
+        $vb = if ($i -lt $y.Count) { $y[$i] } else { [long]0 }
+        if ($va -ne $vb) { if ($va -gt $vb) { return 1 } else { return -1 } }
     }
     return 0
 }
@@ -337,16 +375,16 @@ function Invoke-IpAsUser {
     $action = New-ScheduledTaskAction @actionArgs
     $principal = New-ScheduledTaskPrincipal -UserId $User.Name -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes $TimeoutMinutes)
-    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     try {
-        Start-ScheduledTask -TaskName $name
+        Start-ScheduledTask -TaskName $name -ErrorAction Stop
         $sw = [Diagnostics.Stopwatch]::StartNew()
         Start-Sleep -Milliseconds 800
         while ($true) {
-            $info = Get-ScheduledTaskInfo -TaskName $name
-            $state = (Get-ScheduledTask -TaskName $name).State
+            $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
+            $state = (Get-ScheduledTask -TaskName $name -ErrorAction Stop).State
             # 267009 = úloha běží, 267011 = ještě nespuštěna
-            if ($state -ne 'Running' -and $info.LastTaskResult -notin @(267009, 267011)) { return [int]$info.LastTaskResult }
+            if ($state -ne 'Running' -and $info.LastTaskResult -notin @(267009, 267011)) { return [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$info.LastTaskResult), 0) }   # UInt32: kódy 0x8… by [int] přetekly
             if ($sw.Elapsed.TotalMinutes -gt $TimeoutMinutes) {
                 Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
                 throw "Instalace pod uživatelem $($User.Name) nedoběhla do $TimeoutMinutes minut."
@@ -380,7 +418,7 @@ function Get-IpUninstallEntries {
 
 Export-ModuleMember -Function @(
     'Get-IpVersion', 'Get-IpRepoUrl', 'Get-IpNasOverride', 'Set-IpNasOverride',
-    'Get-IpValue', 'Read-IpJson', 'Get-IpSettings', 'Test-IpAdmin', 'Assert-IpTrustedDirectory', 'Initialize-IpSecureDirectory', 'New-IpWorkFolder',
+    'Get-IpValue', 'Read-IpJson', 'Get-IpSettings', 'Test-IpAdmin', 'Assert-IpTrustedDirectory', 'Initialize-IpSecureDirectory', 'New-IpWorkFolder', 'Clear-IpOldFiles',
     'Send-IpEvent', 'Write-IpLog', 'Get-IpLogFile', 'Write-IpAudit', 'ConvertTo-IpVersion', 'Compare-IpVersion',
     'ConvertTo-IpUncPath', 'Get-IpLoggedOnUser', 'Invoke-IpAsUser', 'Get-IpUninstallEntries'
 )

@@ -159,7 +159,7 @@ function Wait-IpProcess {
     $sw = [Diagnostics.Stopwatch]::StartNew(); $firstSeen = @{}; $reported = @{}; $last = 0
     while (-not $Process.WaitForExit(1000)) {
         if ($sw.Elapsed.TotalMinutes -gt $TimeoutMinutes) {
-            & taskkill.exe /PID $Process.Id /T /F 2>$null | Out-Null
+            try { & taskkill.exe /PID $Process.Id /T /F 2>$null | Out-Null } catch { }
             return [pscustomobject]@{ TimedOut = $true; ExitCode = $null }
         }
         if ($Silent -and $sw.Elapsed.TotalSeconds - $last -ge 3) {
@@ -257,15 +257,15 @@ function Install-IpFont {
         $dir = Join-Path $User.ProfilePath 'AppData\Local\Microsoft\Windows\Fonts'
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $dest = Join-Path $dir $name
-        Copy-Item -LiteralPath $Path -Destination $dest -Force
+        Copy-Item -LiteralPath $Path -Destination $dest -Force -ErrorAction Stop
         $key = "Registry::HKEY_USERS\$($User.Sid)\Software\Microsoft\Windows NT\CurrentVersion\Fonts"
         if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-        New-ItemProperty -Path $key -Name $regName -Value $dest -PropertyType String -Force | Out-Null
+        New-ItemProperty -Path $key -Name $regName -Value $dest -PropertyType String -Force -ErrorAction Stop | Out-Null
     }
     else {
         $dest = Join-Path $env:windir "Fonts\$name"
-        if (-not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $Path -Destination $dest -Force }
-        New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' -Name $regName -Value $name -PropertyType String -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $dest)) { Copy-Item -LiteralPath $Path -Destination $dest -Force -ErrorAction Stop }
+        New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' -Name $regName -Value $name -PropertyType String -Force -ErrorAction Stop | Out-Null
     }
     # Běžícím aplikacím dát vědět o novém písmu (bez toho ho uvidí až po odhlášení).
     try {
@@ -334,7 +334,13 @@ function Publish-IpShortcut {
     $desk = if ($Scope -eq 'user' -and $User) { Join-Path $User.ProfilePath 'Desktop' } else { [Environment]::GetFolderPath('CommonDesktopDirectory') }
     $lnk = @($starts | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter *.lnk -Recurse -ErrorAction SilentlyContinue } |
             Where-Object { $_.BaseName -match $Item.Shortcut }) | Select-Object -First 1
-    if ($lnk -and -not (Test-Path -LiteralPath (Join-Path $desk $lnk.Name))) { Copy-Item -LiteralPath $lnk.FullName -Destination $desk -ErrorAction SilentlyContinue }
+    if (-not $lnk -or (Test-Path -LiteralPath (Join-Path $desk $lnk.Name))) { return }
+    if ($Scope -eq 'user' -and $User) {
+        # Profil ovládá uživatel: kopíruje se pod ním, ne s právy správce / SYSTEM (podvržený odkaz místo plochy).
+        $cmd = "Copy-Item -LiteralPath '{0}' -Destination '{1}'" -f ($lnk.FullName -replace "'", "''"), ($desk -replace "'", "''")
+        [void](Invoke-IpAsUser -User $User -FilePath 'powershell.exe' -Arguments "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -TimeoutMinutes 2)
+    }
+    else { Copy-Item -LiteralPath $lnk.FullName -Destination $desk -ErrorAction SilentlyContinue }
 }
 
 #endregion
@@ -416,7 +422,7 @@ function Invoke-IpNasInstall {
         if ($it.TrustCertificates -and $sig.Status -eq 'Valid') { if (Add-IpTrustedPublisher -Path $local) { Write-IpLog -Settings $Settings -Queue $Queue -Message "  Vydavatel $($sig.SignerCertificate.GetNameInfo('SimpleName', $false)) přidán mezi důvěryhodné (bez dotazu na ovladač)." } }
     }
     $userScope = $Entry.Scope -eq 'user'
-    $extra = [string](Get-IpValue $it.Args $(if ($kind -eq 'msi') { 'msi' } elseif ($kind -eq 'msix') { 'msix' } else { 'exe' }) '')
+    $extra = [Environment]::ExpandEnvironmentVariables([string](Get-IpValue $it.Args $(if ($kind -eq 'msi') { 'msi' } elseif ($kind -eq 'msix') { 'msix' } else { 'exe' }) ''))
 
     if ($it.Type -eq 'office-zip') {
         # Office 2007: rozbalit do chráněné složky, spustit průvodce, po skončení se složka smaže

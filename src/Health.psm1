@@ -12,6 +12,9 @@ Import-Module (Join-Path $PSScriptRoot 'NasIndex.psm1')
 
 $script:Recheck = @('Klikněte na »Zkontrolovat znovu«', 'Aplikace stav ověří hned. Když je vše v pořádku, kontrolka se zezelená.')
 
+$script:NasPending = New-Object System.Collections.ArrayList
+$script:SigCache = $null
+
 function Find-IpWinget {
     <#
     .SYNOPSIS
@@ -45,11 +48,13 @@ function Test-IpNas {
             }
             return [pscustomobject]@{ Ok = $false; Root = ($roots -join ', '); Ms = -1; TimedOut = $false }
         }).AddArgument([string[]]$Settings.SourceRoots)
+    foreach ($old in @($script:NasPending)) { if ($old.H.IsCompleted) { try { $old.P.Dispose() } catch { }; [void]$script:NasPending.Remove($old) } }
     $h = $ps.BeginInvoke()
     if ($h.AsyncWaitHandle.WaitOne($Settings.NasProbeSeconds * 1000)) {
         $r = @($ps.EndInvoke($h)); $ps.Dispose()
         if ($r.Count) { return $r[0] }
     }
+    else { [void]$script:NasPending.Add([pscustomobject]@{ P = $ps; H = $h }) }   # uklidí se, až doběhne
     # Kontrola visí na síťovém timeoutu – necháme ji doběhnout na pozadí a hlásíme nedostupnost.
     return [pscustomobject]@{ Ok = $false; Root = ($Settings.SourceRoots -join ', '); Ms = -1; TimedOut = $true }
 }
@@ -184,7 +189,13 @@ function Get-IpHealth {
     }
     else {
         $age = [int]((Get-Date) - $sc.Modified).TotalDays
-        $sig = $null; try { $sig = Get-AuthenticodeSignature -LiteralPath $sc.Path -ErrorAction Stop } catch { }
+        # Ověření podpisu čte celý soubor přes síť – platný výsledek se drží, dokud se soubor nezmění.
+        $sig = $null
+        try {
+            $fi = Get-Item -LiteralPath $sc.Path -ErrorAction Stop; $sk = "$($fi.FullName)|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
+            if ($script:SigCache -and $script:SigCache.Key -eq $sk) { $sig = $script:SigCache.Sig }
+            else { $sig = Get-AuthenticodeSignature -LiteralPath $sc.Path -ErrorAction Stop; if ($sig.Status -eq 'Valid') { $script:SigCache = @{ Key = $sk; Sig = $sig } } }
+        } catch { }
         $signer = if ($sig -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
         if ($sig -and ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotSigned' -or ($signer -and $signer -notmatch 'Sophos'))) {
             $checks.Add((New-IpCheck 'sophos' 'Sophos' 'Instalátor Sophos' 'err' 'neplatný' 'Instalátor Sophos má neplatný podpis' "Soubor $($sc.Rel) není podepsaný firmou Sophos nebo je poškozený (stav podpisu: $($sig.Status)). Z bezpečnostních důvodů se nespustí." @(

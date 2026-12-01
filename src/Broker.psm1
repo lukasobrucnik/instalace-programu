@@ -296,6 +296,7 @@ function Invoke-IpBroker {
     try {
         Get-ChildItem -LiteralPath $paths.Status -Filter *.jsonl -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -lt (Get-Date).AddDays(-2) | Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem -LiteralPath $paths.Requests -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -lt (Get-Date).AddHours(-12) | Remove-Item -Force -ErrorAction SilentlyContinue
+        Clear-IpOldFiles -Settings $Settings
         $index = $null; $indexAt = $null
         while ($true) {
             $next = Get-ChildItem -LiteralPath $paths.Requests -Filter *.json -File -ErrorAction SilentlyContinue |
@@ -304,7 +305,7 @@ function Invoke-IpBroker {
             if (-not $next) { break }
             $id = $next.BaseName
             $sid = try { (Get-Acl -LiteralPath $next.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { '' }
-            $raw = try { [IO.File]::ReadAllText($next.FullName, [Text.Encoding]::UTF8) } catch { '' }
+            $raw = if ($next.Length -gt 1MB) { '' } else { try { [IO.File]::ReadAllText($next.FullName, [Text.Encoding]::UTF8) } catch { '' } }   # obří soubor nečíst
             Remove-Item -LiteralPath $next.FullName -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $next.FullName) { break }   # nejde smazat – radši skončit než zpracovávat dokola
 

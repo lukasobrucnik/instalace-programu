@@ -177,7 +177,7 @@ $script:HealthJob = {
     $nas = Test-IpNas -Settings $Settings
     $net = Test-IpInternet -Settings $Settings
     $index = $OldIndex
-    if ($Rescan -or -not $index) {
+    if ($Rescan -or -not $index -or ($index.FromCache -and $nas.Ok)) {   # NAS je zpět: uložený index nahradit čerstvým
         if ($nas.Ok) { $index = Invoke-IpNasScan -Settings $Settings -Catalog $Catalog -Queue $Queue }
         else {
             $c = Read-IpIndexCache -Path $Settings.IndexPath
@@ -186,7 +186,7 @@ $script:HealthJob = {
     }
     elseif ($index -and -not $nas.Ok) { $index.FromCache = $true }
     $installed = Get-IpInstalledState -Items $Catalog.Items -User $user -AppxCache $AppxCache
-    $health =Get-IpHealth -Settings $Settings -Catalog $Catalog -Index $index -Nas $nas -Net $net -User $user -WingetPath $winget -Broker $Broker
+    $health = Get-IpHealth -Settings $Settings -Catalog $Catalog -Index $index -Nas $nas -Net $net -User $user -WingetPath $winget -Broker $Broker
     $Queue.Enqueue([pscustomobject]@{ Kind = 'health'; User = $user; Winget = $winget; Index = $index; Installed = $installed; Health = $health })
 }
 
@@ -211,17 +211,21 @@ $script:BrokerJob = {
 
 function Complete-IpJobs {
     foreach ($j in @($script:S.Jobs)) {
-        if (-not $j.Handle.IsCompleted) { continue }
+        # až po zpracování událostí úlohy z fronty
+        if (-not $j.Handle.IsCompleted -or -not $script:S.Queue.IsEmpty) { continue }
         try {
             [void]$j.PS.EndInvoke($j.Handle)
             foreach ($e in $j.PS.Streams.Error) { Write-IpLog -Settings $script:S.Settings -Level Error -Message "Úloha $($j.Kind): $e" }
+            # úloha skončila bez závěrečné události (např. výpadek NAS při načítání modulů) – okno by zůstalo navždy zaneprázdněné
+            $same = @($script:S.Jobs | Where-Object { -not [object]::ReferenceEquals($_, $j) -and $_.Kind -eq $j.Kind }).Count
+            if (-not $same -and (($j.Kind -eq 'install' -and (Test-IpBusy)) -or ($j.Kind -eq 'langsave' -and $script:S.L.Busy) -or ($j.Kind -eq 'bkrun' -and $script:S.B.Busy) -or ($j.Kind -eq 'clrun' -and $script:S.K.Busy) -or ($j.Kind -eq 'cllist' -and $script:S.K.Loading))) { throw 'úloha skončila bez výsledku (podrobnosti v logu)' }
         }
         catch {
             Write-IpLog -Settings $script:S.Settings -Level Error -Message "Úloha $($j.Kind) selhala: $($_.Exception.Message)"
             Show-IpToast "Úloha na pozadí selhala: $($_.Exception.Message)"
             if ($j.Kind -eq 'health') { $script:S.Checking = $false; Update-IpAll }
             if ($j.Kind -eq 'install' -and $script:S.Run) { $script:S.Run.Done = $true; Update-IpAll }
-            if ($j.Kind -like 'lang*') { $script:S.L.Busy = $false; $script:S.L.Loading = $false; $script:S.L.Searching = $false; Update-IpLangWindow }
+            if ($j.Kind -like 'lang*') { $script:S.L.ThenSave = $false; $script:S.L.PrevDone = $null; $script:S.L.Busy = $false; $script:S.L.Loading = $false; $script:S.L.Searching = $false; Update-IpLangWindow }
             if ($j.Kind -like 'bk*') {
                 $B = $script:S.B; $B.UsersLoading = $false; $B.ListLoading = $false; $B.ItemsLoading.Clear()
                 if ($j.Kind -eq 'bkrun') { $B.Busy = $false; $B.State = $null }
@@ -249,9 +253,12 @@ function Invoke-IpPump {
                 'log' { Add-IpLogLine $m.Message }
                 'scan' { $script:S.ScanMsg = $m.Message; $script:C.StartSub.Text = $m.Message }
                 'health' {
+                    if (-not $m.Health -or $null -eq $m.Installed) { $script:S.Checking = $false; $dirty = $true; throw 'Kontrola stavu se nedokončila (NAS nedostupný?).' }
+                    $newIx = -not [object]::ReferenceEquals($m.Index, $script:S.Index)
                     $script:S.User = $m.User; $script:S.Winget = $m.Winget; $script:S.Index = $m.Index
                     $script:S.Installed = $m.Installed; $script:S.Health = @($m.Health); $script:S.Checking = $false
                     $script:S.CheckedAt = Get-Date; $dirty = $true
+                    if ($newIx -and $script:S.NasWin) { Update-IpNasWindow }
                     if ($env:IP_DEBUG -and -not $script:S.DebugDone) { $script:S.DebugDone = $true; [void]$script:S.Win.Dispatcher.BeginInvoke([Action] { Invoke-IpSafe { Invoke-IpDebugView } }) }
                 }
                 'item' {
@@ -310,6 +317,8 @@ function Invoke-IpPump {
     if ($langDirty) { Update-IpLangWindow }
     if ($bkDirty -eq 'full') { Update-IpBackupWindow } elseif ($bkDirty -eq 'prog') { Update-IpBkProgress }
     if ($clDirty) { Update-IpCleanupWindow }
+    # tlačítka v ostatních otevřených oknech (čekala na konec úlohy)
+    if ($runDirty -or $bkDirty -eq 'full' -or $clDirty) { Update-IpLangFooter; Update-IpBkFooter; Update-IpClFooter }
 }
 
 function Add-IpLogLine { param([string] $Line)
@@ -385,6 +394,7 @@ function Update-IpStart {
     $warn = -not $script:S.Checking -and @($script:S.Health | Where-Object { $_.State -ne 'ok' }).Count
     $script:C.StartMsg.Text = if ($script:S.Checking) { $script:S.ScanMsg }
     elseif ($block) { 'Povinné položky se teď nenainstalují. Otevřete návod u červené položky, opravte to a zkontrolujte znovu. Nebo pokračujte – aplikace na ně upozorní před instalací i v souhrnu.' }
+    elseif (-not $script:S.Health) { 'Kontrola se nedokončila. Klikněte na Zkontrolovat znovu.' }
     elseif ($warn) { 'Můžete pokračovat. U oranžových položek je návod, jak problém odstranit.' }
     else { 'Vše je připraveno.' }
     $script:C.BtnGo.Content = if ($block) { 'Pokračovat s omezením' } else { 'Pokračovat' }
@@ -569,6 +579,7 @@ function New-IpSelRow { param($Item)
     if ($Item.Required) { $rm = New-IpText ([string][char]0xE72E) 14 'Normal' $script:Col.Muted -Font 'Segoe MDL2 Assets'; $rm.ToolTip = 'Povinný program nelze odebrat' }
     else {
         $rm = New-IpButton ([string][char]0xE711) 'Link' $Item.Id; $rm.FontFamily = 'Segoe MDL2 Assets'; $rm.Foreground = Get-IpBrush $script:Col.Muted
+        [Windows.Automation.AutomationProperties]::SetName($rm, "Odebrat $($Item.Name)")
         $rm.ToolTip = "Odebrat $($Item.Name) z výběru"; $rm.IsEnabled = -not (Test-IpBusy)
         $rm.Add_Click({ param($s, $e) Invoke-IpSafe { [void]$script:S.Sel.Remove($s.Tag); Show-IpToast "»$((Get-IpAllItems | Where-Object Id -eq $s.Tag).Name)« odebráno z výběru. Vrátit ho můžete vpravo."; Update-IpMain } })
     }
@@ -763,6 +774,8 @@ function Update-IpAll { Update-IpHeader; Update-IpStart; Update-IpCatalogCombo; 
 
 function Start-IpInstall { param([object[]] $Only)
     if ($script:S.K.Busy) { Show-IpToast 'Počkejte na dokončení odinstalace (okno Vyčištění PC).'; return }
+    if ($script:S.L.Busy) { Show-IpToast 'Počkejte na dokončení nastavení jazyka / mazání profilů.'; return }
+    if ($script:S.B.Busy) { Show-IpToast 'Počkejte na dokončení zálohy nebo obnovy (okno Záloha uživatele).'; return }
     if (Test-IpBusy) { return }
     $ctx = Get-IpCtx
     $order = if ($Only) { $Only } else { @(Get-IpAllItems | Where-Object Required) + @(Get-IpAllItems | Where-Object { -not $_.Required -and $script:S.Sel.Contains($_.Id) }) }
@@ -806,10 +819,11 @@ function Update-IpRun {
     $script:C.ProgText.Text = if ($r.Done) { 'Hotovo.' } elseif ($cur) { "($($done + 1)/$total) $($cur.Name): $($cur.Msg)" } else { 'Připravuji…' }
 
     $okN = @($r.Entries | Where-Object Status -eq 'ok').Count; $skN = @($r.Entries | Where-Object Status -eq 'skip').Count; $erN = @($r.Entries | Where-Object Status -eq 'err').Count
+    $unN = @($r.Entries | Where-Object { $_.Status -notin @('ok', 'skip', 'err') }).Count
     if ($r.Done) {
         $sp = $script:C.SummaryPanel; $sp.Children.Clear()
-        $script:C.SummaryBox.Visibility = 'Visible'; $script:C.SummaryBox.Background = Get-IpBrush $(if ($erN) { $script:Col.WarnSoft } else { $script:Col.OkSoft })
-        [void]$sp.Children.Add((New-IpText $(if ($erN) { "Hotovo, $erN $(Get-IpPlural $erN 'položka vyžaduje' 'položky vyžadují' 'položek vyžaduje') pozornost" } else { 'Hotovo, vše nainstalováno' }) 16 'Bold'))
+        $script:C.SummaryBox.Visibility = 'Visible'; $script:C.SummaryBox.Background = Get-IpBrush $(if ($erN -or $unN) { $script:Col.WarnSoft } else { $script:Col.OkSoft })
+        [void]$sp.Children.Add((New-IpText $(if ($erN) { "Hotovo, $erN $(Get-IpPlural $erN 'položka vyžaduje' 'položky vyžadují' 'položek vyžaduje') pozornost" } elseif ($unN) { "Zastaveno, nenainstalováno: $unN" } else { 'Hotovo, vše nainstalováno' }) 16 'Bold'))
         [void]$sp.Children.Add((New-IpText "$okN nainstalováno · $skN přeskočeno · $erN chyb" 13 'Normal' '' -Margin '0,4,0,0'))
         if ($r.Reboot) { [void]$sp.Children.Add((New-IpText 'Některé programy vyžadují restart. Restartujte počítač, až dokončíte práci.' 13 'SemiBold' $script:Col.Warn -Wrap -Margin '0,4,0,0')) }
         [void]$sp.Children.Add((New-IpText "Log: $(Get-IpLogFile)" 12 'Normal' $script:Col.Muted -Wrap -Margin '0,4,0,0'))
@@ -835,7 +849,7 @@ function Update-IpRun {
         $n = 0; foreach ($c in @($pr.Check)) { $n++; [void]$card.Children.Add((New-IpText "$n. $c" 13 'Normal' '' -Wrap)) }
         $acts = New-IpPanel 'Horizontal' '0,10,0,0'
         $b1 = New-IpButton 'Zkusit znovu' 'Primary' $e.Id '0,0,8,0' '12,5'; $b1.IsEnabled = $r.Done
-        $b1.Add_Click({ param($s, $ev) Invoke-IpSafe { $it = Get-IpAllItems | Where-Object Id -eq $s.Tag; Start-IpInstall -Only @($it) } })
+        $b1.Add_Click({ param($s, $ev) Invoke-IpSafe { $it = Get-IpAllItems | Where-Object Id -eq $s.Tag; if (-not $it) { Show-IpToast 'Položka už není v nabídce.'; return }; Start-IpInstall -Only @($it) } })
         $b2 = New-IpButton 'Přeskočit' 'Btn' $e.Id '0,0,8,0' '12,5'; $b2.IsEnabled = $r.Done
         $b2.Add_Click({ param($s, $ev) Invoke-IpSafe { $x = $script:S.Run.Entries | Where-Object Id -eq $s.Tag; $x.Status = 'skip'; $x.Msg = 'přeskočeno uživatelem'; $x.Result = $null; Write-IpLog -Settings $script:S.Settings -Message "$($x.Name) | PŘESKOČENO uživatelem"; Update-IpRun } })
         [void]$acts.Children.Add($b1); [void]$acts.Children.Add($b2)
@@ -945,7 +959,11 @@ function Update-IpStatusWindow {
     if ($script:S.Checking) { [void]$d.Children.Add((New-IpText 'Probíhá kontrola…' 13 'Normal' $script:Col.Muted -Margin '0,8,0,0')) }
     [void]$d.Children.Add((New-IpBorder -Child (New-IpText "Jak to aplikace zjišťuje: $($c.How)" 13 'Normal' $script:Col.Muted -Wrap) -Bg $script:Col.Surface -BorderColor $script:Col.Line2 -Thickness '1' -Radius 8 -Padding '12,10' -Margin '0,22,0,0'))
     $sv = New-Object Windows.Controls.ScrollViewer; $sv.Content = $d; [Windows.Controls.Grid]::SetColumn($sv, 1); [void]$grid.Children.Add($sv)
-    $w.Content = $grid
+    # průběžná kontrola okno překresluje – nechat odrolovanou pozici
+    $old = if ($w.Content) { @($w.Content.Children)[-1] } else { $null }
+    $off = if ($old -is [Windows.Controls.ScrollViewer] -and $w.Tag -eq $script:S.StatusKey) { $old.VerticalOffset } else { 0 }
+    $w.Tag = $script:S.StatusKey; $w.Content = $grid
+    if ($off) { $sv.ScrollToVerticalOffset($off) }
 }
 
 #endregion
@@ -1177,6 +1195,7 @@ function Remove-IpSelectedProfiles {
     $L = $script:S.L
     if ($L.Busy) { return }
     if (Test-IpBusy) { Show-IpToast 'Počkejte na dokončení instalace programů.'; return }
+    if ($script:S.B.Busy) { Show-IpToast 'Počkejte na dokončení zálohy nebo obnovy.'; return }
     $mode = Get-IpDelMode; if ($mode -eq 'none') { return }
     $users = @(Get-IpLangUsers | Where-Object { $L.Del.Contains($_.Sid) -and -not (Get-IpProfileProtected $_) })
     if (-not $users.Count) { $L.Del.Clear(); Update-IpLangWindow; return }
@@ -1665,7 +1684,7 @@ function Select-IpFolder { param([string] $Start, [string] $Text)
     Add-Type -AssemblyName System.Windows.Forms
     $d = New-Object Windows.Forms.FolderBrowserDialog
     $d.Description = $Text; $d.ShowNewFolderButton = $true
-    try { if ($Start -and (Test-Path -LiteralPath $Start)) { $d.SelectedPath = $Start } } catch { }
+    try { if ($Start -and ($Start -notlike '\\*' -or (Get-IpState 'nas') -in @('ok', 'warn')) -and (Test-Path -LiteralPath $Start)) { $d.SelectedPath = $Start } } catch { }
     try { if ($d.ShowDialog() -eq [Windows.Forms.DialogResult]::OK) { return $d.SelectedPath } } finally { $d.Dispose() }
     return ''
 }
@@ -1817,6 +1836,7 @@ function Show-IpBackupWindow { param([string] $Tab = '')
     if (-not $B.RRoot) { $B.RRoot = $B.Target }
     if (-not $B.Users -and -not $B.UsersLoading) { Start-IpBkUsers }
     elseif ($B.Sid -and -not $B.Items.ContainsKey($B.Sid)) { Start-IpBkItems -Sid $B.Sid }
+    if ($B.RSid -and -not $B.Paths.ContainsKey($B.RSid)) { Start-IpBkItems -Sid $B.RSid -NoSize $true }
     if ($B.Tab -eq 'restore' -and $null -eq $B.Backups) { Start-IpBkList }
     Update-IpBackupWindow
     [void]$w.ShowDialog()
@@ -2207,10 +2227,22 @@ function Start-IpBkRunCommon { param([string] $Op, [object[]] $Steps)
     $B.State = [hashtable]::Synchronized(@{ Cancel = $false })
 }
 
+function Confirm-IpBkSpace {
+    # Stačí v cíli místo? Když ne (nebo jen o chlup), zeptá se. Když místo nejde zjistit, pokračuje. Vrací $true = pokračovat.
+    param([string] $Path, [long] $Need, [bool] $More, [string] $Action)
+    if ($Need -le 0) { return $true }
+    $free = Get-IpFreeSpace -Path $Path
+    if ($free -lt 0 -or $free -ge [long]($Need * 1.05)) { return $true }
+    $a = Show-IpBkConfirm -Title 'V cíli není dost místa' -Lines @(
+        "Potřeba je $(if ($More) { 'víc než ' })$(Format-IpSize $Need), volno je $(Format-IpSize $free) ($Path).",
+        'Kopírování by skončilo neúplné. Uvolněte místo, vyberte jiný cíl nebo méně položek.') -Buttons @(, @('go', $Action, 'Btn'))
+    return [bool]$a
+}
+
 function Start-IpBackupRun {
     $B = $script:S.B
     if ($B.Busy) { return }
-    if ((Test-IpBusy) -or $script:S.K.Busy) { Show-IpToast 'Počkejte na dokončení instalace nebo odinstalace programů.'; return }
+    if ((Test-IpBusy) -or $script:S.K.Busy -or $script:S.L.Busy) { Show-IpToast 'Počkejte na dokončení instalace, odinstalace nebo nastavení jazyka / mazání profilů.'; return }
     $u = Get-IpBkUser $B.Sid; if (-not (Test-IpBkAllowed $u)) { return }
     $entry = $B.Items[$B.Sid]; if (-not $entry) { Show-IpToast 'Počkejte, až se načtou složky uživatele.'; return }
     $sel = $B.SelBy[$B.Sid]
@@ -2218,6 +2250,9 @@ function Start-IpBackupRun {
     if (-not $pick.Count) { Show-IpToast 'Vyberte, co zálohovat.'; return }
     $target = ([string]$B.Target).Trim().TrimEnd('\')
     if (-not $target) { Show-IpToast 'Vyberte, kam zálohu uložit.'; return }
+    $need = [long]0; $more = $false
+    foreach ($x in $pick) { $z = Get-IpBkItemSize $x ([string]$sel[$x.Id]); if ($z -ge 0) { $need += $z }; if ($z -lt 0 -or $x.Partial) { $more = $true } }
+    if (-not (Confirm-IpBkSpace -Path $target -Need $need -More $more -Action 'Přesto zálohovat')) { return }
     $browsers = @($pick | Where-Object Group -eq 'browser')
     # Upozornění na export hesel (jednou za relaci pro uživatele). Jistě přenese hesla jen export do CSV;
     # Firefox s celým profilem je přenese sám, proto se na něj neptá.
@@ -2253,7 +2288,7 @@ function Start-IpBackupRun {
 function Start-IpRestoreRun {
     $B = $script:S.B
     if ($B.Busy) { return }
-    if ((Test-IpBusy) -or $script:S.K.Busy) { Show-IpToast 'Počkejte na dokončení instalace nebo odinstalace programů.'; return }
+    if ((Test-IpBusy) -or $script:S.K.Busy -or $script:S.L.Busy) { Show-IpToast 'Počkejte na dokončení instalace, odinstalace nebo nastavení jazyka / mazání profilů.'; return }
     $bk = @($B.Backups | Where-Object Path -eq $B.Pick)[0]; if (-not $bk) { return }
     $u = Get-IpBkUser $B.RSid; if (-not (Test-IpBkAllowed $u)) { return }
     $items = @($bk.Items | Where-Object { $B.RSel.Contains([string]$_.Id) })
@@ -2267,6 +2302,8 @@ function Start-IpRestoreRun {
     if ($bk.Sid -and $bk.Sid -ne $u.Sid -and @($items | Where-Object { [string]$_.Mode -eq 'full' -and [string]$_.Id -ne 'firefox' -and [string]$_.Group -eq 'browser' }).Count) { $lines += 'Jiný účet než v záloze – uložená hesla Chrome / Edge / Brave / Opera nepůjdou přečíst.' }
     $a = Show-IpBkConfirm -Title "Obnovit zálohu $($bk.User)$(if ($bk.Created) { ' z ' + $bk.Created.ToString('d. M. yyyy') })?" -Lines $lines -Buttons @(, @('go', 'Obnovit', 'Primary')) -Icon 'info'
     if (-not $a) { return }
+    $need = [long]0; foreach ($x in $items) { $need += [long](Get-IpValue $x 'Size' 0) }
+    if (-not (Confirm-IpBkSpace -Path $u.ProfilePath -Need $need -More $false -Action 'Přesto obnovit')) { return }
     $ids = [string[]]@($items | ForEach-Object { [string]$_.Id })
     $steps = @($items | ForEach-Object { , @([string]$_.Id, [string]$_.Name) })
     if (@($items | Where-Object { [string]$_.Mode -eq 'full' -and [string]$_.Id -in @('chrome', 'edge', 'brave', 'opera') }).Count -and @($bk.Items | Where-Object { [string]$_.Id -eq 'dpapi' }).Count) { $steps += , @('dpapi', 'Klíče Windows pro hesla prohlížečů (DPAPI)') }
@@ -2333,7 +2370,10 @@ function Receive-IpBkEvent {
             $bad = @($M.Results | Where-Object { $_.Result -eq 'err' }).Count
             Show-IpToast $(if ($bad) { "Záloha / obnova: $bad $(Get-IpPlural $bad 'chyba' 'chyby' 'chyb') – podrobnosti v okně Záloha uživatele." } elseif ($M.Op -eq 'backup') { 'Záloha dokončena.' } else { 'Obnova dokončena.' })
             if ($M.Op -eq 'backup') { $B.Backups = $null; $B.RRoot = $B.Target }
-            else { $B.Paths = @{}; $B.Items = @{} }
+            else {
+                $B.Paths = @{}; $B.Items = @{}
+                if ($B.Win) { if ($B.Sid) { Start-IpBkItems -Sid $B.Sid }; if ($B.RSid) { Start-IpBkItems -Sid $B.RSid -NoSize $true } }
+            }
             return 'full'
         }
     }
@@ -2429,7 +2469,7 @@ function Select-IpClItem { param([string] $Id, [bool] $On)
 }
 
 function Set-IpClQuick { param([string] $What)
-    # Rychlý výběr – nikdy nevybírá software výrobce, nezbytné součásti, firemní 365 ani trvalý Office.
+    # Rychlý výběr – nikdy nevybírá software výrobce, nezbytné součásti ani trvalý Office; firemní 365 jen cizí jazyky.
     $K = $script:S.K; $keep = [string]$K.Data.KeepLang
     switch ($What) {
         'all365' { foreach ($i in Get-IpClItems) { if ($i.Is365 -and -not $i.Business -and -not $i.Blocked) { [void]$K.Sel.Add($i.Id) } } }
@@ -2456,6 +2496,7 @@ function New-IpClRow { param($Item)
     $g = New-Object Windows.Controls.Grid; $g.Margin = '14,7,14,7'
     foreach ($wd in @('34', '3*', '4*', '90')) { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $wd; $g.ColumnDefinitions.Add($cd) }
     $ch = New-Object Windows.Controls.CheckBox; $ch.Tag = $Item.Id; $ch.IsChecked = $on; $ch.VerticalAlignment = 'Top'; $ch.Margin = '0,3,0,0'
+    [Windows.Automation.AutomationProperties]::SetName($ch, [string]$Item.Name)
     $ch.IsEnabled = $script:S.IsAdmin -and -not $K.Busy -and -not $K.Loading -and -not $Item.Blocked
     if (-not $script:S.IsAdmin) { $ch.ToolTip = 'Odinstalovat smí jen správce.' } elseif ($Item.Blocked) { $ch.ToolTip = $Item.Blocked }
     $ch.Add_Click({ param($s, $e) Invoke-IpSafe { Select-IpClItem -Id ([string]$s.Tag) -On ([bool]$s.IsChecked); Update-IpCleanupWindow } })
@@ -2607,7 +2648,7 @@ function Update-IpCleanupWindow {
 function Start-IpCleanupRun {
     $K = $script:S.K
     if ($K.Busy -or -not $script:S.IsAdmin) { return }
-    if ((Test-IpBusy) -or $script:S.B.Busy) { Show-IpToast 'Počkejte na dokončení instalace nebo zálohy.'; return }
+    if ((Test-IpBusy) -or $script:S.B.Busy -or $script:S.L.Busy) { Show-IpToast 'Počkejte na dokončení instalace, zálohy nebo nastavení jazyka.'; return }
     # rizikové položky až nakonec (kdyby se něco přerušilo, jsou ještě na místě)
     $sel = @(@(Get-IpClSelected | Where-Object { -not $_.Risk }) + @(Get-IpClSelected | Where-Object Risk))
     if (-not $sel.Count) { return }
@@ -2687,7 +2728,8 @@ function Show-IpManual {
 function Get-IpTechInfo {
     # Technické údaje pro správce: [popisek, hodnota, poznámka]. Stejný text jde zkopírovat do tiketu.
     $st = $script:S.Settings
-    $os = try { $c = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; "$($c.Caption) · verze $($c.Version) · $($c.OSArchitecture)" } catch { [Environment]::OSVersion.VersionString }
+    if (-not $script:OsText) { $script:OsText = try { $c = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; "$($c.Caption) · verze $($c.Version) · $($c.OSArchitecture)" } catch { [Environment]::OSVersion.VersionString } }
+    $os = $script:OsText
     $task = try { Get-IpBrokerTask -Settings $st } catch { $null }
     $mode = if ($script:S.IsAdmin) { 'správce – vše provádí okno' } elseif ($script:S.UseBroker) { 'běžný uživatel – instaluje systémová úloha (bez UAC)' } else { 'běžný uživatel bez systémové úlohy – jen prohlížení' }
     return @(
@@ -2829,6 +2871,7 @@ function Update-IpManual {
                 'Firefox: po obnově se upraví profiles.ini / installs.ini – obnovený profil se nastaví jako výchozí a přiřadí instalaci Firefoxu na tomto PC (jinak by Firefox nainstalovaný v jiné složce založil nový prázdný profil).',
                 'Kopíruje robocopy (/E /XJ /COPY:DAT /MT:8, jako správce /B – čte i profily ostatních bez změny oprávnění). Na původním PC se nic nemění. Po dokončení se oprávnění složky zálohy omezí na SYSTEM, správce, toho, kdo zálohoval, a vlastníka dat (záloha obsahuje hesla).',
                 'Karta Obnovit ze zálohy: vyberte zálohu, uživatele na tomto PC (musí se tu aspoň jednou přihlásit) a co obnovit. Novější soubory se nepřepisují (/XO). Celý profil prohlížeče: stávající se přejmenuje na *.pred-obnovou-<datum>, nic se nemaže. Jen záložky: nahradí se jen soubor Bookmarks / places.sqlite (původní se odloží). Klíče DPAPI se jen doplní, stávající se nikdy nepřepíší.',
+                'Před zálohou a obnovou se ověří volné místo v cíli; když nestačí, okno upozorní. Během zálohy nebo obnovy nejde spustit instalaci.',
                 'Bez práv správce jde zálohovat a obnovit jen vlastní profil (pod vlastním účtem, se svými právy na NAS).')),
         @('Vyčištění PC', @(
                 'Tlačítko Vyčistit PC v horní liště. Ukáže, co je na počítači nainstalované, rozdělené do skupin: Microsoft 365 a Office (každý jazyk zvlášť), předinstalované a nepotřebné programy, ostatní programy, software výrobce a technicky nezbytné součásti. Předem jsou zaškrtnuté všechny nepotřebné programy, ostatní skupiny ne. Políčko Přidat / odebrat vše nad skupinou Předinstalované a nepotřebné a nad skupinou Ostatní programy zaškrtne nebo odškrtne celou skupinu. Bez závěrečného potvrzení se nic neodinstaluje.',
@@ -2859,6 +2902,7 @@ function Update-IpManual {
         @('Kde jsou logy', @(
                 "Log: $($st.LogDirectory) (jeden soubor na den, PC_rrrrMMdd.log). Podrobné logy MSI jsou ve stejné složce. Index NAS: $($st.IndexPath). Bez práv správce jsou logy v %LOCALAPPDATA%\InstalaceProgramu\Logs, systémová úloha píše do C:\ProgramData\InstalaceProgramu\Logs.",
                 'Záloha: backup.json a _robocopy.log ve složce zálohy. Obnova: log kopírování v %TEMP%\InstalaceProgramu-obnova-*.log (cesta je i ve výsledku obnovy).',
+                "Úklid: při spuštění jako správce se mažou logy starší než $($st.LogKeepDays) dní a zbytky pracovních složek instalací starší než $($st.TempKeepDays) dny (settings.json logKeepDays, tempKeepDays; 0 = nemazat).",
                 'Vyčištění PC: průběh je v hlavním logu, podrobné logy MSI ve stejné složce (odinstalace_*.log).',
                 'Když se aplikace vůbec nespustí, použijte Diagnostika.cmd – vypíše, co chybí.'))
     )
@@ -2996,7 +3040,11 @@ function Show-IpApp {
             }
             if ($script:S.K.Busy) {
                 $a = [Windows.MessageBox]::Show('Odinstalace programů stále běží. Opravdu zavřít? Právě spuštěný odinstalátor doběhne, další se už nespustí.', 'Instalace programů', 'YesNo', 'Warning')
-                if ($a -ne 'Yes') { $e.Cancel = $true } elseif ($script:S.K.State) { $script:S.K.State['Cancel'] = $true }
+                if ($a -ne 'Yes') { $e.Cancel = $true; return } elseif ($script:S.K.State) { $script:S.K.State['Cancel'] = $true }
+            }
+            if ($script:S.L.Busy) {
+                $a = [Windows.MessageBox]::Show('Nastavení jazyka nebo mazání profilů stále běží. Opravdu zavřít? Může zůstat nedokončené.', 'Instalace programů', 'YesNo', 'Warning')
+                if ($a -ne 'Yes') { $e.Cancel = $true }
             } })
 
     $timer = New-Object Windows.Threading.DispatcherTimer
@@ -3017,6 +3065,7 @@ function Show-IpApp {
     Write-IpLog -Settings $Settings -Message "=== Start Instalace programů v3 na $([Environment]::MachineName) jako $([Environment]::UserDomainName)\$([Environment]::UserName) ==="
     Update-IpAll
     Start-IpHealthCheck -Rescan $true
+    if (-not $SelfTest -and $script:S.IsAdmin) { Start-IpJob -Kind 'tidy' -Script { param($Settings) Clear-IpOldFiles -Settings $Settings } -Params @{ Settings = $Settings } }
     if ($SelfTest) {
         # Test bez zobrazení: dokončí kontrolu na pozadí, vykreslí všechny části a zavře se.
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -3031,6 +3080,11 @@ function Show-IpApp {
     Set-IpOffscreen $win
     [void]$win.ShowDialog()
     $timer.Stop(); $pulse.Stop()
+    # zastavená záloha: počkat, až úloha ukončí robocopy (jinak by kopíroval dál)
+    if ($script:S.B.State -and $script:S.B.State['Cancel']) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($sw.Elapsed.TotalSeconds -lt 15 -and @($script:S.Jobs | Where-Object { $_.Kind -eq 'bkrun' -and -not $_.Handle.IsCompleted }).Count) { Start-Sleep -Milliseconds 200 }
+    }
     if ($script:S.Pool -and -not @($script:S.Jobs | Where-Object { -not $_.Handle.IsCompleted }).Count) { try { $script:S.Pool.Dispose() } catch { } }
 }
 
