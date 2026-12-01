@@ -151,7 +151,7 @@ function Get-IpUserShellFolders {
                 try { & $readKey ([Microsoft.Win32.Registry]::Users.OpenSubKey("$mount\$sub")) }
                 finally {
                     [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-                    for ($i = 0; $i -lt 5; $i++) { & reg.exe unload "HKU\$mount" 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Milliseconds 500 }
+                    for ($i = 0; $i -lt 5; $i++) { & reg.exe unload "HKU\$mount" 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Milliseconds 500; [GC]::Collect(); [GC]::WaitForPendingFinalizers() }
                 }
             }
         }
@@ -313,6 +313,8 @@ function Invoke-IpRobocopy {
     $rxFile = [regex]'^\s*(?:[^\d\\:]*?)\s+(\d+)\s+((?:[A-Za-z]:\\|\\\\).+)$'
     # bez slova ERROR – české Windows hlásí CHYBA
     $rxErr = [regex]'\s\d+\s+\(0x[0-9A-Fa-f]{8}\)\s+[^\\]*?((?:[A-Za-z]:\\|\\\\).+?)\s*$'
+    $ended = $false
+    try {
     $pending = $p.StandardOutput.ReadLineAsync()
     while ($true) {
         if (-not $pending.Wait(400)) {
@@ -332,11 +334,16 @@ function Invoke-IpRobocopy {
         if ($OnProgress -and $last.ElapsedMilliseconds -gt 700) { & $OnProgress $bytes $file; $last.Restart() }
         $pending = $p.StandardOutput.ReadLineAsync()
     }
+    $ended = $true
+    }
+    finally { if (-not $ended) { try { $p.Kill() } catch { } } }   # přerušená úloha nesmí nechat robocopy běžet
     $p.WaitForExit()
     [void]$errTask.Wait(2000)
     if ($OnProgress) { & $OnProgress $bytes '' }
     $fa = New-Object string[] $failed.Count; $failed.CopyTo($fa)
-    return [pscustomobject]@{ Code = $(if ($cancelled) { -1 } else { $p.ExitCode }); Bytes = $bytes; Files = $count; Failed = $fa; Cancelled = $cancelled }
+    $code = if ($cancelled) { -1 } else { $p.ExitCode }
+    $p.Dispose()
+    return [pscustomobject]@{ Code = $code; Bytes = $bytes; Files = $count; Failed = $fa; Cancelled = $cancelled }
 }
 
 function Get-IpCopyOptions {
@@ -404,7 +411,7 @@ function Get-IpFreeSpace {
         }).AddArgument($Path)
     try {
         $h = $ps.BeginInvoke()
-        if (-not $h.AsyncWaitHandle.WaitOne($Seconds * 1000)) { return [long]-1 }
+        if (-not $h.AsyncWaitHandle.WaitOne($Seconds * 1000)) { [void]$ps.BeginStop($null, $null); return [long]-1 }
         $r = @($ps.EndInvoke($h)); $ps.Dispose()
         if ($r.Count) { return [long]$r[0] }
     } catch { }

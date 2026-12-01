@@ -362,6 +362,8 @@ function Invoke-IpWinget {
     if ($it.Type -eq 'office') {
         $cfg = Join-Path $WorkDir 'office.xml'; New-IpOfficeConfig -Path $cfg -ProductId $(if ($it.OfficeProduct) { $it.OfficeProduct } else { $Settings.OfficeProductId }) -Language $(if ($Entry.OfficeLang) { $Entry.OfficeLang } else { [string]$Ctx.Lang }) -Channel $(if ($it.OfficeChannel) { $it.OfficeChannel } else { 'Current' }) -Full:([bool]$it.OfficeFull)
         Write-IpLog -Settings $Settings -Queue $Queue -Message "  Office: $(if ($it.OfficeProduct) { $it.OfficeProduct } else { $Settings.OfficeProductId }), jazyk $(if ($Entry.OfficeLang) { $Entry.OfficeLang } elseif ($Ctx.Lang) { $Ctx.Lang } else { 'podle Windows' })"
+        # bez --force by winget vedle jiného Office jen ohlásil, že už je nainstalovaný (trvalé Office, přidání jazyka)
+        if ($it.OfficeProduct -or $Entry.OfficeLang) { $wargs += ' --force' }
         $wargs += " --override `"/configure $cfg`""
     }
     $scopeArg = if ($Entry.Scope -eq 'user') { ' --scope user' } else { ' --scope machine' }
@@ -433,7 +435,7 @@ function Invoke-IpNasInstall {
         $setup = @(Get-ChildItem -LiteralPath $x -Recurse -Filter 'setup.exe' -File | Sort-Object { $_.FullName.Length })[0]
         if (-not $setup) { throw 'V archivu chybí setup.exe.' }
         $sg = Get-AuthenticodeSignature -LiteralPath $setup.FullName
-        if ($sg.Status -in @('HashMismatch', 'NotSigned')) { throw 'setup.exe v archivu nemá platný podpis Microsoftu – z bezpečnostních důvodů se nespustí.' }
+        if ($sg.Status -in @('HashMismatch', 'NotSigned') -or -not $sg.SignerCertificate -or $sg.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'setup.exe v archivu nemá platný podpis Microsoftu – z bezpečnostních důvodů se nespustí.' }
         Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $it.Id; Status = 'attn'; Message = 'otevřelo se okno instalátoru – zadejte klíč a dokončete ho' }
         Send-IpEvent -Queue $Queue -Data @{ Kind = 'interactive'; Id = $it.Id; On = $true }
         try { $w = Start-IpProcess -FilePath $setup.FullName -Arguments '' -Visible $true -Silent $false -Item $it -Settings $Settings -Queue $Queue -State $State }
@@ -464,7 +466,8 @@ function Invoke-IpNasInstall {
             $interactive = ($it.Exception -or $it.Interactive) -and -not $Settings.NoInteractive
             $ui =if ($interactive) { '/qb!' } else { '/qn' }
             $scopeArgs = if ($userScope) { 'ALLUSERS=2 MSIINSTALLPERUSER=1' } else { 'ALLUSERS=1' }
-            $a = "/i `"$local`" $ui /norestart REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=Disable $scopeArgs $extra /L*v `"$log`""
+            $la = if ($userScope) { "" } else { " /L*v `"$log`"" }   # do chráněné složky logů uživatel nezapíše (chyba 1622)
+            $a = "/i `"$local`" $ui /norestart REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=Disable $scopeArgs $extra$la"
             Write-IpLog -Settings $Settings -Queue $Queue -Message "  msiexec $a"
             for ($try = 1; $try -le 2; $try++) {
                 if ($userScope) { $code = Invoke-IpAsUser -User $Ctx.User -FilePath 'msiexec.exe' -Arguments $a -TimeoutMinutes $Settings.SilentTimeoutMinutes }

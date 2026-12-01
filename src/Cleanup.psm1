@@ -68,7 +68,8 @@ function Test-IpNsis {
     # Odinstalátor NSIS (tichý přepínač /S) se pozná podle textu v souboru.
     param([string] $File)
     try {
-        if (-not [IO.File]::Exists($File) -or (New-Object IO.FileInfo $File).Length -gt 20MB) { return $false }
+        # síťovou cestu (může být z registru uživatele) jako správce neotvírat
+        if ($File -match '^[\\/]{2}' -or -not [IO.File]::Exists($File) -or (New-Object IO.FileInfo $File).Length -gt 20MB) { return $false }
         return [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($File)).Contains('Nullsoft')
     } catch { return $false }
 }
@@ -88,7 +89,7 @@ function Get-IpUninstallCommand {
     elseif ($Msi -and $Key -match '^\{[0-9A-Fa-f-]{36}\}$') { $guid = $Key }
     if ($guid) { return [pscustomobject]@{ Kind = 'msi'; File = (Join-Path $env:SystemRoot 'System32\msiexec.exe'); Args = "/x $guid /qn /norestart" } }
     $u = if ($Uninstall) { Split-IpCommandLine $Uninstall } else { $null }
-    if ($u -and [IO.Path]::GetFileName($u.File) -match '^unins\d{3}\.exe$') {
+    if ($u -and $u.File -match '(^|\\)unins\d{3}\.exe$') {   # ne GetFileName: u poškozeného příkazu by shodilo celý seznam
         return [pscustomobject]@{ Kind = 'inno'; File = $u.File; Args = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
     }
     if ($Quiet) {
@@ -96,6 +97,8 @@ function Get-IpUninstallCommand {
         if ($c) {
             $x = $c.Args
             if ($x -match '(?i)(^|\s)/silent\b' -and $Key -match '_is1$') { $x = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
+            # WiX Burn by v tichém režimu mohl sám restartovat počítač
+            if ($c.File -match '\\Package Cache\\\{[0-9A-Fa-f-]{36}\}\\' -and $x -notmatch 'norestart') { $x = "$x /norestart".Trim() }
             return [pscustomobject]@{ Kind = 'quiet'; File = $c.File; Args = $x }
         }
     }
@@ -114,9 +117,16 @@ function Get-IpCleanupUninstallKeys {
     param([string] $UserSid)
     $roots = @(@{ Scope = 'all'; Path = "HKLM:\SOFTWARE\$script:UninstallSub"; Id = 'hklm64' }, @{ Scope = 'all'; Path = "HKLM:\SOFTWARE\WOW6432Node\$script:UninstallSub"; Id = 'hklm32' })
     if ($UserSid -match '^S-1-(5-21|12-1)-[\d-]+$') { $roots += @{ Scope = 'user'; Path = "Registry::HKEY_USERS\$UserSid\Software\$script:UninstallSub"; Id = 'user' } }
+    # proměnné v registru uživatele patří jemu, ne účtu, pod kterým aplikace běží
+    $home2 = if ($UserSid) { try { [Environment]::ExpandEnvironmentVariables([string](Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$UserSid" -ErrorAction Stop).ProfileImagePath) } catch { '' } } else { '' }
+    $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
     foreach ($r in $roots) {
         foreach ($k in @(Get-ChildItem -LiteralPath $r.Path -ErrorAction SilentlyContinue)) {
-            $v = { param($n) [string]$k.GetValue($n, '') }
+            $v = {
+                param($n)
+                if ($r.Scope -ne 'user' -or -not $home2) { return [string]$k.GetValue($n, '') }
+                return ([string]$k.GetValue($n, '', $raw)).Replace('%LOCALAPPDATA%', "$home2\AppData\Local").Replace('%APPDATA%', "$home2\AppData\Roaming").Replace('%USERPROFILE%', $home2)
+            }
             $name = (& $v 'DisplayName').Trim()
             if (-not $name) { continue }
             [pscustomobject]@{
@@ -197,7 +207,7 @@ function Get-IpCleanupItems {
                 Id = $e.Id; Type = 'program'; Group = $group; Risk = [string]$risk[$group]; Why = $why; Name = $e.Name; Version = $e.Version; Publisher = $e.Publisher
                 Scope = $e.Scope; Kind = $cmd.Kind; SizeKb = $e.SizeKb; Blocked = $(if ($e.NoRemove) { 'výrobce odinstalaci zakázal' } else { '' }); Product = $product; Lang = $lang
                 LangName = $(if ($lang) { Get-IpOfficeLanguageName $lang } else { '' })
-                Is365 = [bool]($product -match '^(O365|OneNoteFree)'); Business = [bool]($product -match '^O365(Business|ProPlus)'); Perpetual = [bool]($product -and $product -notmatch '^(O365|OneNoteFree)')
+                Is365 = [bool]($product -match '^(O365|OneNoteFree)'); Business = [bool]($product -match '^O365(Business|ProPlus)'); Perpetual = [bool](($product -and $product -notmatch '^(O365|OneNoteFree)') -or ($cmd.Kind -ne 'c2r' -and $e.Name -match '^Microsoft Office\b.*\b20\d\d\b'))
             })
     }
     try {
@@ -235,11 +245,11 @@ function Get-IpRunningOffice { return @(Get-Process -Name $script:OfficeApps -Er
 
 function Wait-IpUninstalled {
     # Odinstalátor často skončí dřív, než doběhne (spustí svou kopii). Čeká, až zmizí záznam z registru.
-    param([string] $RegPath, [int] $Seconds, $State)
+    param([string] $RegPath, [int] $Seconds)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         if (-not (Test-Path -LiteralPath $RegPath)) { return $true }
-        if ($sw.Elapsed.TotalSeconds -ge $Seconds -or ($State -and $State['Cancel'])) { return $false }
+        if ($sw.Elapsed.TotalSeconds -ge $Seconds) { return $false }   # Zastavit platí až po aktuální položce
         Start-Sleep -Seconds 2
     }
 }
@@ -296,7 +306,7 @@ function Uninstall-IpProgram {
     if ($null -eq $code) { return @('err', "Odinstalace nedoběhla do $mins minut.") }
     if ($code -in @(1602, 1223)) { return @('warn', 'Odinstalace byla zrušena v okně odinstalátoru.') }
     $bad = $code -notin @(0, 3010, 1641, 1605, 1614)
-    $gone = Wait-IpUninstalled -RegPath $Entry.RegPath -State $State -Seconds $(if ($bad) { 5 } elseif ($cmd.Kind -eq 'c2r') { 900 } elseif ($visible) { 120 } else { 90 })
+    $gone = Wait-IpUninstalled -RegPath $Entry.RegPath -Seconds $(if ($bad) { 5 } elseif ($cmd.Kind -eq 'c2r') { 900 } elseif ($visible) { 120 } else { 90 })
     if ($gone) { return $(if ($code -in @(3010, 1641)) { @('reboot', 'Odinstalováno – dokončí se po restartu.') } else { @('ok', 'Odinstalováno.') }) }
     if ($code -in @(3010, 1641)) { return @('reboot', 'Dokončí se po restartu počítače.') }
     if ($bad) { return @('err', "Odinstalátor skončil chybou $code.$(if ($Entry.Name -match 'Sophos|Safetica') { ' Zabezpečení bývá chráněné proti odinstalaci – řeší IT v konzoli.' })") }

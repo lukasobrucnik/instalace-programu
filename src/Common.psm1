@@ -387,7 +387,7 @@ function Invoke-IpAsUser {
             if ($state -ne 'Running' -and $info.LastTaskResult -notin @(267009, 267011)) { return [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$info.LastTaskResult), 0) }   # UInt32: kódy 0x8… by [int] přetekly
             if ($sw.Elapsed.TotalMinutes -gt $TimeoutMinutes) {
                 Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-                throw "Instalace pod uživatelem $($User.Name) nedoběhla do $TimeoutMinutes minut."
+                throw "Úloha pod uživatelem $($User.Name) nedoběhla do $TimeoutMinutes minut."
             }
             Start-Sleep -Seconds 2
         }

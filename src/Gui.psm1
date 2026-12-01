@@ -161,6 +161,7 @@ function Start-IpJob {
         try { $iss.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass } catch { }
         $iss.ImportPSModule(@('Common', 'NasIndex', 'Health', 'Install', 'Language', 'Broker', 'Backup', 'Cleanup' | ForEach-Object { Join-Path $script:S.SrcDir "$_.psm1" }))
         $pool = [runspacefactory]::CreateRunspacePool(1, 8, $iss, $Host)
+        $pool.CleanupInterval = [TimeSpan]::FromHours(12)   # nečinné runspace nezahazovat (moduly by se znovu načítaly z NAS)
         $pool.ApartmentState = 'STA'; $pool.ThreadOptions = 'ReuseThread'; $pool.Open()
         $script:S.Pool = $pool
     }
@@ -905,8 +906,7 @@ function Show-IpStatusWindow { param([string] $Key)
     $w.Add_Closed({ $script:S.StatusWin = $null }); Set-IpOffscreen $w
     $w.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { $s.Close() } })
     $script:S.StatusWin = $w
-    Update-IpStatusWindow
-    [void]$w.ShowDialog()
+    try { Update-IpStatusWindow; [void]$w.ShowDialog() } catch { if (-not $w.IsVisible) { $script:S.StatusWin = $null }; throw }
 }
 
 function Update-IpStatusWindow {
@@ -1023,8 +1023,7 @@ function Show-IpNasWindow {
     $w.Add_Closed({ $script:S.NasWin = $null; Update-IpAll }); Set-IpOffscreen $w
     $w.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { $s.Close() } })
     $script:S.NasWin = $w
-    Update-IpNasWindow
-    [void]$w.ShowDialog()
+    try { Update-IpNasWindow; [void]$w.ShowDialog() } catch { if (-not $w.IsVisible) { $script:S.NasWin = $null }; throw }
 }
 
 function Update-IpNasWindow {
@@ -1208,7 +1207,7 @@ function Remove-IpSelectedProfiles {
     $L = $script:S.L
     if ($L.Busy) { return }
     if (Test-IpBusy) { Show-IpToast 'Počkejte na dokončení instalace programů.'; return }
-    if ($script:S.B.Busy) { Show-IpToast 'Počkejte na dokončení zálohy nebo obnovy.'; return }
+    if ($script:S.B.Busy -or $script:S.K.Busy) { Show-IpToast 'Počkejte na dokončení zálohy, obnovy nebo odinstalace.'; return }
     $mode = Get-IpDelMode; if ($mode -eq 'none') { return }
     $users = @(Get-IpLangUsers | Where-Object { $L.Del.Contains($_.Sid) -and -not (Get-IpProfileProtected $_) })
     if (-not $users.Count) { $L.Del.Clear(); Update-IpLangWindow; return }
@@ -1259,8 +1258,7 @@ function Show-IpLanguageWindow {
     Set-IpOffscreen $w
     $L.Win = $w
     if (-not $L.Loading) { Start-IpLangLoad }
-    Update-IpLangWindow
-    [void]$w.ShowDialog()
+    try { Update-IpLangWindow; [void]$w.ShowDialog() } catch { if (-not $w.IsVisible) { $script:S.L.Win = $null }; throw }
 }
 
 function New-IpCombo { param([object[]] $Options, [string] $Selected, $Tag, [bool] $Enabled, [scriptblock] $OnChange, [double] $Width = 230)
@@ -1309,6 +1307,7 @@ function Save-IpLanguage {
     $L = $script:S.L
     if ($L.Busy) { return }
     if (Test-IpBusy) { Show-IpToast 'Počkejte na dokončení instalace programů.'; return }
+    if ($script:S.B.Busy -or $script:S.K.Busy) { Show-IpToast 'Počkejte na dokončení zálohy, obnovy nebo odinstalace.'; return }
     # Nejdřív smazání (s potvrzením); změny jazyka se pak uloží automaticky hned po něm.
     if (-not $KeepLog -and $L.Del.Count -and (Get-IpDelMode) -ne 'none') {
         $more = $L.Pending.Count -gt 0 -or @($L.MachineSel.Values | Where-Object { $_ }).Count -gt 0
@@ -1851,8 +1850,7 @@ function Show-IpBackupWindow { param([string] $Tab = '')
     elseif ($B.Sid -and -not $B.Items.ContainsKey($B.Sid)) { Start-IpBkItems -Sid $B.Sid }
     if ($B.RSid -and -not $B.Paths.ContainsKey($B.RSid)) { Start-IpBkItems -Sid $B.RSid -NoSize $true }
     if ($B.Tab -eq 'restore' -and $null -eq $B.Backups) { Start-IpBkList }
-    Update-IpBackupWindow
-    [void]$w.ShowDialog()
+    try { Update-IpBackupWindow; [void]$w.ShowDialog() } catch { if (-not $w.IsVisible) { $script:S.B.Win = $null }; throw }
 }
 
 function New-IpBkHead { param([string] $Num, [string] $Text, [string] $Margin = '0,20,0,8')
@@ -2432,8 +2430,7 @@ function Show-IpCleanupWindow {
     Set-IpOffscreen $w
     $K.Win = $w
     if (-not $K.Data) { Start-IpClList }
-    Update-IpCleanupWindow
-    [void]$w.ShowDialog()
+    try { Update-IpCleanupWindow; [void]$w.ShowDialog() } catch { if (-not $w.IsVisible) { $script:S.K.Win = $null }; throw }
 }
 
 function Show-IpClConfirm { param([string] $Title, [string[]] $Lines, [object[]] $Buttons, [string] $Icon = 'warn')
@@ -2666,7 +2663,7 @@ function Start-IpCleanupRun {
     $sel = @(@(Get-IpClSelected | Where-Object { -not $_.Risk }) + @(Get-IpClSelected | Where-Object Risk))
     if (-not $sel.Count) { return }
     $risk = @($sel | Where-Object Risk)
-    $lines = @("Z počítače $([Environment]::MachineName) se odinstaluje pro všechny uživatele:")
+    $lines = @("Z počítače $([Environment]::MachineName) se odinstaluje$(if (-not @($sel | Where-Object Scope -eq 'user').Count) { ' pro všechny uživatele' }):")
     foreach ($i in @($sel | Where-Object { -not $_.Risk } | Select-Object -First 15)) { $lines += "•  $($i.Name)" }
     $more = @($sel | Where-Object { -not $_.Risk }).Count - 15
     if ($more -gt 0) { $lines += "•  a dalších ${more}: " + ((@($sel | Where-Object { -not $_.Risk }) | Select-Object -Skip 15 | ForEach-Object Name) -join ', ') }
@@ -2734,8 +2731,7 @@ function Show-IpManual {
     $w.Background = Get-IpBrush $script:Col.Bg; $w.FontFamily = 'Segoe UI'; $w.FontSize = 14
     $w.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { $s.Close() } })
     $script:S.ManualWin = $w; $w.Add_Closed({ $script:S.ManualWin = $null }); Set-IpOffscreen $w
-    Update-IpManual
-    [void]$w.ShowDialog()
+    try { Update-IpManual; [void]$w.ShowDialog() } catch { if (-not $w.IsVisible) { $script:S.ManualWin = $null }; throw }
 }
 
 function Get-IpTechInfo {
@@ -3045,20 +3041,22 @@ function Show-IpApp {
     $win.Add_Closing({ param($s, $e)
             if (Test-IpBusy) {
                 $a = [Windows.MessageBox]::Show('Instalace stále běží. Opravdu zavřít? Právě instalovaný program se dokončí na pozadí, další se už nespustí.', 'Instalace programů', 'YesNo', 'Warning')
-                if ($a -ne 'Yes') { $e.Cancel = $true; return } else { $script:S.Run.State['Cancel'] = $true }
+                if ($a -ne 'Yes') { $e.Cancel = $true; return }
             }
             if ($script:S.B.Busy) {
                 $a = [Windows.MessageBox]::Show('Záloha nebo obnova dat uživatele stále běží. Opravdu zavřít? Kopírování se zastaví a záloha zůstane neúplná.', 'Instalace programů', 'YesNo', 'Warning')
-                if ($a -ne 'Yes') { $e.Cancel = $true; return } elseif ($script:S.B.State) { $script:S.B.State['Cancel'] = $true }
+                if ($a -ne 'Yes') { $e.Cancel = $true; return }
             }
             if ($script:S.K.Busy) {
                 $a = [Windows.MessageBox]::Show('Odinstalace programů stále běží. Opravdu zavřít? Právě spuštěný odinstalátor doběhne, další se už nespustí.', 'Instalace programů', 'YesNo', 'Warning')
-                if ($a -ne 'Yes') { $e.Cancel = $true; return } elseif ($script:S.K.State) { $script:S.K.State['Cancel'] = $true }
+                if ($a -ne 'Yes') { $e.Cancel = $true; return }
             }
             if ($script:S.L.Busy) {
                 $a = [Windows.MessageBox]::Show('Nastavení jazyka nebo mazání profilů stále běží. Opravdu zavřít? Může zůstat nedokončené.', 'Instalace programů', 'YesNo', 'Warning')
-                if ($a -ne 'Yes') { $e.Cancel = $true }
-            } })
+                if ($a -ne 'Yes') { $e.Cancel = $true; return }
+            }
+            # až po všech dotazech – Ne u kteréhokoli nechá vše běžet
+            foreach ($st in @($(if (Test-IpBusy) { $script:S.Run.State }), $script:S.B.State, $script:S.K.State)) { if ($st) { $st['Cancel'] = $true } } })
 
     $timer = New-Object Windows.Threading.DispatcherTimer
     $timer.Interval = [TimeSpan]::FromMilliseconds(250)
