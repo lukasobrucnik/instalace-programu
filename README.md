@@ -109,7 +109,7 @@ Tlačítko **Vyčistit PC** v horní liště. Jen správce (bez práv správce j
 - Při zaškrtnutí nedoporučené položky vyskočí upozornění s důsledky, závěrečné potvrzení ji vypíše znovu
   a volba se zapíše do logu.
 - Odinstaluje tiše (Click-to-Run, MSI, Inno Setup, NSIS, `QuietUninstallString`). Štítek **S OKNEM** = odinstalátor
-  tichý režim neumí. Aplikace ze Store se odeberou všem uživatelům i pro nové uživatele.
+  tichý režim neumí. Když ho odmítne (např. Lenovo Smart Meeting), otevře se jeho okno na konci dávky. Aplikace ze Store se odeberou všem uživatelům i pro nové uživatele.
 - Součásti, které Windows odebrat nedovolí, se nenabízejí. Spuštěný Office se zavře bez uložení (potvrzení upozorní).
 - Bezpečnost: systémová úloha tuto funkci nemá. Příkazy z registru uživatele se nespouští s právy správce,
   ale pod přihlášeným uživatelem.

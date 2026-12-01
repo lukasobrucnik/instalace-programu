@@ -271,15 +271,22 @@ function Invoke-IpCleanupProcess {
     if ($Arguments) { $sa.ArgumentList = $Arguments }
     $p = Start-Process @sa
     $null = $p.Handle
+    if ($Visible) {
+        # okno odinstalátoru dopředu (Inno ho otevírá z kopie – podproces)
+        for ($i = 0; $i -lt 10 -and -not $p.WaitForExit(1000); $i++) {
+            try { $win = @(Get-IpTreeWindows -RootPid $p.Id)[0]; if ($win) { [void](New-Object -ComObject WScript.Shell).AppActivate([int]$win.Pid); break } } catch { break }
+        }
+    }
     if (-not $p.WaitForExit($Minutes * 60000)) { return $null }
     $p.WaitForExit()
     return [int]$p.ExitCode
 }
 
 function Uninstall-IpProgram {
-    # Jeden program z registru. Vrací @(stav, zpráva).
-    param([Parameter(Mandatory)] $Entry, [Parameter(Mandatory)] $Settings, $User, $State, [scriptblock] $OnNote)
-    $cmd = Get-IpUninstallCommand -Key $Entry.Key -Uninstall $Entry.Uninstall -Quiet $Entry.Quiet -Msi $Entry.Msi
+    # Jeden program z registru. Vrací @(stav, zpráva). Stav retry = tichý režim selhal, zkusit s oknem (-Interactive).
+    param([Parameter(Mandatory)] $Entry, [Parameter(Mandatory)] $Settings, $User, $State, [scriptblock] $OnNote, [switch] $Interactive)
+    $cmd = if ($Interactive) { $c = Split-IpCommandLine $Entry.Uninstall; if ($c) { [pscustomobject]@{ Kind = 'window'; File = $c.File; Args = $c.Args } } }
+    else { Get-IpUninstallCommand -Key $Entry.Key -Uninstall $Entry.Uninstall -Quiet $Entry.Quiet -Msi $Entry.Msi }
     if (-not $cmd) { return @('err', 'Program nemá odinstalátor.') }
     if ($Entry.NoRemove) { return @('err', 'Výrobce odinstalaci zakázal (NoRemove).') }
     if ($cmd.Kind -ne 'msi' -and [IO.Path]::IsPathRooted($cmd.File) -and -not (Test-Path -LiteralPath $cmd.File)) { return @('err', "Odinstalátor chybí: $($cmd.File)") }
@@ -295,10 +302,10 @@ function Uninstall-IpProgram {
         $code = Invoke-IpAsUser -User $User -FilePath $cmd.File -Arguments $cmd.Args -TimeoutMinutes $mins
     }
     else {
-        if ($cmd.Kind -eq 'msi') {
-            Wait-IpCleanupMsiIdle
+        if ($cmd.Kind -in @('msi', 'inno')) {
+            if ($cmd.Kind -eq 'msi') { Wait-IpCleanupMsiIdle }
             $lf = Join-Path $Settings.LogDirectory ('odinstalace_{0:yyyyMMdd-HHmmss}_{1}.log' -f (Get-Date), (($Entry.Name -replace '[^\w\-]+', '_') -replace '^(.{60}).+$', '$1'))
-            $cmd.Args += " /l*v `"$lf`""
+            $cmd.Args += if ($cmd.Kind -eq 'msi') { " /l*v `"$lf`"" } else { " /LOG=`"$lf`"" }
         }
         if ($visible -and $OnNote) { & $OnNote 'Otevře se okno odinstalátoru – dokončete ho.' }
         $code = Invoke-IpCleanupProcess -File $cmd.File -Arguments $cmd.Args -Visible $visible -Minutes $mins
@@ -309,6 +316,9 @@ function Uninstall-IpProgram {
     $gone = Wait-IpUninstalled -RegPath $Entry.RegPath -Seconds $(if ($bad) { 5 } elseif ($cmd.Kind -eq 'c2r') { 900 } elseif ($visible) { 120 } else { 90 })
     if ($gone) { return $(if ($code -in @(3010, 1641)) { @('reboot', 'Odinstalováno – dokončí se po restartu.') } else { @('ok', 'Odinstalováno.') }) }
     if ($code -in @(3010, 1641)) { return @('reboot', 'Dokončí se po restartu počítače.') }
+    if ($bad -and $Interactive) { return @('warn', "Odinstalace v okně nebyla dokončena (kód $code) – program zůstal na počítači.") }
+    # některé odinstalátory tichý režim odmítnou (Lenovo Smart Meeting: kód 1) – potřebují odpověď ve vlastním okně
+    if ($bad -and $cmd.Kind -in @('inno', 'nsis', 'quiet') -and $Entry.Uninstall -and $Entry.Name -notmatch 'Sophos|Safetica') { return @('retry', "Tichá odinstalace nejde (kód $code) – na konci se otevře okno odinstalátoru.") }
     if ($bad) { return @('err', "Odinstalátor skončil chybou $code.$(if ($Entry.Name -match 'Sophos|Safetica') { ' Zabezpečení bývá chráněné proti odinstalaci – řeší IT v konzoli.' })") }
     return @('warn', 'Odinstalátor skončil, ale program je stále v seznamu – možná čeká na restart, nebo ho uživatel zrušil.')
 }
@@ -343,10 +353,13 @@ function Invoke-IpCleanup {
         if (-not (Test-IpAdmin)) { throw 'Odinstalovat programy smí jen správce. Spusťte aplikaci jako správce (IT).' }
         [void](Initialize-IpSecureDirectory -Path $Settings.LogDirectory)
         $sid = if ($User) { [string]$User.Sid } else { '' }
-        $n = 0
-        foreach ($id in $Ids) {
+        $n = 0; $again = New-Object System.Collections.Generic.List[string]
+        # nejdřív vše potichu, pak s oknem ty, které tichý režim odmítly (okno nezdrží ostatní)
+        $queue2 = New-Object System.Collections.Generic.Queue[string]; foreach ($id in $Ids) { $queue2.Enqueue($id) }
+        while ($queue2.Count -or $again.Count) {
             if ($State -and $State['Cancel']) { break }
-            $n++
+            $inter = -not $queue2.Count
+            if ($inter) { $id = $again[0]; $again.RemoveAt(0) } else { $id = $queue2.Dequeue(); $n++ }
             $name = $id; $st = 'err'; $msg = ''
             try {
                 & $ev @{ Kind = 'clitem'; Id = $id; State = 'run'; Message = 'odinstaluji…' }
@@ -361,17 +374,19 @@ function Invoke-IpCleanup {
                     if (-not $e) { $st = 'ok'; $msg = 'Program už na počítači není.' }
                     else {
                         $name = $e.Name
-                        & $log 'Info' "($n/$($Ids.Count)) odinstaluji $name $($e.Version)"
+                        & $log 'Info' "($n/$($Ids.Count)) odinstaluji $name $($e.Version)$(if ($inter) { ' – s oknem odinstalátoru' })"
                         $note = { param([string] $t) & $ev @{ Kind = 'clitem'; Id = $id; State = 'run'; Message = $t } }
-                        $st, $msg = Uninstall-IpProgram -Entry $e -Settings $Settings -User $User -State $State -OnNote $note
+                        $st, $msg = Uninstall-IpProgram -Entry $e -Settings $Settings -User $User -State $State -OnNote $note -Interactive:$inter
                     }
                 }
             }
             catch { $st = 'err'; $msg = $_.Exception.Message }
+            if ($st -eq 'retry') { $again.Add($id); & $log 'Warning' "$name – $msg"; & $ev @{ Kind = 'clitem'; Id = $id; State = 'na'; Message = $msg }; continue }
             & $log (@{ ok = 'Success'; reboot = 'Warning'; warn = 'Warning'; err = 'Error' }[$st]) "$name – $msg"
             & $ev @{ Kind = 'clitem'; Id = $id; State = $st; Message = $msg }
             $results.Add([pscustomobject]@{ Id = $id; Name = $name; Result = $st; Message = $msg })
         }
+        foreach ($id in $again) { $results.Add([pscustomobject]@{ Id = $id; Name = $id; Result = 'warn'; Message = 'Zastaveno – okno odinstalátoru se neotevřelo.' }) }
         & $log 'Info' "Hotovo: $(@($results | Where-Object { $_.Result -in @('ok', 'reboot') }).Count) z $($Ids.Count) odinstalováno."
     }
     catch { & $log 'Error' $_.Exception.Message; $results.Add([pscustomobject]@{ Id = ''; Name = 'Vyčištění PC'; Result = 'err'; Message = $_.Exception.Message }) }
