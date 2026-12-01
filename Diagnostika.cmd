@@ -7,7 +7,7 @@ rem  Aplikaci hleda: vedle sebe -> registr HKLM\SOFTWARE\InstalaceProgramu NasPa
 rem ==========================================================================
 setlocal
 set "NAS=\\FS01\backup\IT\Programy\_IT\ProgramInstalace\v3"
-for /f "tokens=2,*" %%a in ('reg query "HKLM\SOFTWARE\InstalaceProgramu" /v NasPath /reg:64 2^>nul ^| find /i "NasPath"') do if not "%%b"=="" set "NAS=%%b"
+for /f "tokens=2,*" %%a in ('%SystemRoot%\System32\reg.exe query "HKLM\SOFTWARE\InstalaceProgramu" /v NasPath /reg:64 2^>nul ^| %SystemRoot%\System32\find.exe /i "NasPath"') do if not "%%b"=="" set "NAS=%%b"
 echo Adresa aplikace na NAS: %NAS%
 set "PS1=%~dp0InstalaceProgramu.ps1"
 if not exist "%PS1%" set "PS1=%NAS%\InstalaceProgramu.ps1"

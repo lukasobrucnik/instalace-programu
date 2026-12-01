@@ -197,7 +197,7 @@ function Get-IpHealth {
             else { $sig = Get-AuthenticodeSignature -LiteralPath $sc.Path -ErrorAction Stop; if ($sig.Status -eq 'Valid') { $script:SigCache = @{ Key = $sk; Sig = $sig } } }
         } catch { }
         $signer = if ($sig -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
-        if ($sig -and ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotSigned' -or ($signer -and $signer -notmatch 'Sophos'))) {
+        if ($sig -and ($sig.Status -ne 'Valid' -or $signer -notmatch 'O="?Sophos')) {
             $checks.Add((New-IpCheck 'sophos' 'Sophos' 'Instalátor Sophos' 'err' 'neplatný' 'Instalátor Sophos má neplatný podpis' "Soubor $($sc.Rel) není podepsaný firmou Sophos nebo je poškozený (stav podpisu: $($sig.Status)). Z bezpečnostních důvodů se nespustí." @(
                         @('Stáhněte instalátor znovu ze Sophos Central', 'Zařízení → Instalátory → Endpoint Protection → Windows.'),
                         @('Nahraďte soubor na NAS', "Uložte ho jako SophosSetup.exe do $nasRoot\SophosInstall."), $script:Recheck

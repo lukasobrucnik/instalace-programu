@@ -262,7 +262,7 @@
       "args": { "msi": "REBOOT=ReallySuppress" },
       "winget": "Fortinet.FortiClientVPN", "sources": ["nas", "winget"], "scope": "machine",
       "why": "VPN klient instaluje síťový ovladač pro celý počítač.",
-      "detect": "^FortiClient", "trustCertificates": true
+      "detect": "^FortiClient", "trustCertificates": true, "trustPublisher": "O=\"?Fortinet"
     },
     {
       "id": "rustdesk", "name": "RustDesk", "category": "sprava",
@@ -346,7 +346,7 @@
       "sources": ["nas"], "scope": "machine",
       "why": "Vždy varianta pro celý počítač (per machine). Zástupci na ploše a v nabídce Start se sama doplní adresa serveru podle Nastavení_cesty_BNS.txt. Variantu jen pro uživatele (BNS - Per user) předtím odinstalujte ve Vyčistit PC.",
       "detect": "^BNS( \\d|$)", "closeProcesses": ["Bns.DesktopClient"],
-      "prerequisite": { "name": "Visual Studio Tools for Office Runtime", "file": "vstor_redist.exe", "args": "/q /norestart", "registry": "SOFTWARE\\Microsoft\\VSTO Runtime Setup\\v4R" },
+      "prerequisite": { "name": "Visual Studio Tools for Office Runtime", "file": "vstor_redist.exe", "publisher": "O=Microsoft Corporation", "args": "/q /norestart", "registry": "SOFTWARE\\Microsoft\\VSTO Runtime Setup\\v4R" },
       "shortcutArgs": { "exe": "Bns.DesktopClient.exe", "name": "BNS", "folder": "Inekon Systems\\BNS", "file": "Nastavení_cesty_BNS.txt", "pattern": "--api-address=\"https?://[A-Za-z0-9.:/_-]+\"" }
     },
     {

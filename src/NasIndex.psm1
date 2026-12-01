@@ -55,7 +55,7 @@ function Read-IpCatalog {
             NasNeedsInternet = [bool](Get-IpValue $it 'nasNeedsInternet' $false); KeepFileName = [bool](Get-IpValue $it 'keepFileName' $false)
             CloseProcesses = @(Get-IpValue $it 'closeProcesses' @()); Dialogs = @(Get-IpValue $it 'dialogs' @())
             Shortcut = [string](Get-IpValue $it 'shortcut' ''); Pin = [bool](Get-IpValue $it 'pin' $false)
-            TrustCertificates = [bool](Get-IpValue $it 'trustCertificates' $false); Notes = [string](Get-IpValue $it 'notes' '')
+            TrustCertificates = [bool](Get-IpValue $it 'trustCertificates' $false); TrustPublisher = [string](Get-IpValue $it 'trustPublisher' ''); Notes = [string](Get-IpValue $it 'notes' '')
             OfficeProduct = [string](Get-IpValue $it 'officeProduct' ''); OfficeChannel = [string](Get-IpValue $it 'officeChannel' 'Current')
             OfficeFull = [bool](Get-IpValue $it 'officeFull' $false); Folder = [string](Get-IpValue $it 'folder' '')
             Prerequisite = (Get-IpValue $it 'prerequisite'); ShortcutArgs = (Get-IpValue $it 'shortcutArgs')

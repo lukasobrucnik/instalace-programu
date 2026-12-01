@@ -16,12 +16,12 @@ rem  O prava spravce si rekne skript sam (UAC), se systemovou ulohou bez UAC.
 rem ==========================================================================
 setlocal
 set "NAS=\\FS01\backup\IT\Programy\_IT\ProgramInstalace\v3"
-for /f "tokens=2,*" %%a in ('reg query "HKLM\SOFTWARE\InstalaceProgramu" /v NasPath /reg:64 2^>nul ^| find /i "NasPath"') do if not "%%b"=="" set "NAS=%%b"
+for /f "tokens=2,*" %%a in ('%SystemRoot%\System32\reg.exe query "HKLM\SOFTWARE\InstalaceProgramu" /v NasPath /reg:64 2^>nul ^| %SystemRoot%\System32\find.exe /i "NasPath"') do if not "%%b"=="" set "NAS=%%b"
 set "PS1=%~dp0InstalaceProgramu.ps1"
 if not exist "%PS1%" set "PS1=%NAS%\InstalaceProgramu.ps1"
 if not exist "%PS1%" goto chyba
 
-powershell.exe -NoProfile -Command "Unblock-File -LiteralPath '%~f0'" >nul 2>&1
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Unblock-File -LiteralPath '%~f0'" >nul 2>&1
 start "" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "%PS1%" %*
 exit /b 0
 

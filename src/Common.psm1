@@ -240,7 +240,8 @@ function Write-IpLog {
         [ValidateSet('Info', 'Success', 'Warning', 'Error')] [string] $Level = 'Info',
         [AllowNull()] $Queue
     )
-    $line = '{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}' -f (Get-Date), $Level.ToUpperInvariant(), $Message
+    # konce řádků a řídicí znaky pryč – text z registru / požadavku by jinak mohl podvrhnout řádek logu
+    $line = '{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}' -f (Get-Date), $Level.ToUpperInvariant(), ([regex]::Replace($Message, '[\x00-\x1f\x7f\u0085\u2028\u2029]+', ' '))
     try {
         if (-not $script:LogFile) {
             $dir = Initialize-IpSecureDirectory -Path $Settings.LogDirectory

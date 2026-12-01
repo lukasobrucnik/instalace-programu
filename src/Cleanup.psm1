@@ -289,7 +289,8 @@ function Uninstall-IpProgram {
     else { Get-IpUninstallCommand -Key $Entry.Key -Uninstall $Entry.Uninstall -Quiet $Entry.Quiet -Msi $Entry.Msi }
     if (-not $cmd) { return @('err', 'Program nemá odinstalátor.') }
     if ($Entry.NoRemove) { return @('err', 'Výrobce odinstalaci zakázal (NoRemove).') }
-    if ($cmd.Kind -ne 'msi' -and [IO.Path]::IsPathRooted($cmd.File) -and -not (Test-Path -LiteralPath $cmd.File)) { return @('err', "Odinstalátor chybí: $($cmd.File)") }
+    # síťovou cestu z registru uživatele jako správce neotvírat (přihlášení k cizímu serveru) – spustí se jen pod uživatelem
+    if ($cmd.Kind -ne 'msi' -and [IO.Path]::IsPathRooted($cmd.File) -and -not ($Entry.Scope -eq 'user' -and $cmd.File -match '^[\\/]{2}') -and -not (Test-Path -LiteralPath $cmd.File)) { return @('err', "Odinstalátor chybí: $($cmd.File)") }
     # program bez cesty (rundll32.exe) jen ze System32, ne z aktuální složky
     if (-not [IO.Path]::IsPathRooted($cmd.File)) { $sys = Join-Path $env:SystemRoot "System32\$($cmd.File)"; if (Test-Path -LiteralPath $sys) { $cmd.File = $sys } else { return @('err', "Odinstalátor nejde najít: $($cmd.File)") } }
     $visible = $cmd.Kind -eq 'window'

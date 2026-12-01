@@ -127,7 +127,7 @@ function Get-IpUserShellFolders {
                     $p = [regex]::Replace($p, '%USERNAME%', ($un -replace '\$', '$$$$'), 'IgnoreCase')
                 }
                 if ($p -match '%') { $p = [Environment]::ExpandEnvironmentVariables($p) }
-                $h[$f.Id] = $p.TrimEnd('\')
+                $h[$f.Id] = $p.Replace('/', '\').TrimEnd('\')   # //server je taky síťová cesta
             }
         }
         finally { $Key.Dispose() }
@@ -152,6 +152,78 @@ function Get-IpUserShellFolders {
     }
     foreach ($f in $script:Folders) { if (-not $h.ContainsKey($f.Id)) { $h[$f.Id] = Join-Path $ProfilePath $f.Default } }
     return $h
+}
+
+function Get-IpRealPath {
+    # Cesta po rozbalení odkazů (junction / symlink) v kterékoli její části. Cíl mimo místní disk vrátí tak, jak je.
+    param([Parameter(Mandatory)] [string] $Path)
+    $cur = [IO.Path]::GetFullPath($Path.Replace('/', '\')).TrimEnd('\')
+    for ($round = 0; $round -lt 12; $round++) {
+        if ($cur -notmatch '^[A-Za-z]:(\\|$)') { return $cur }
+        $parts = $cur.Split('\'); $acc = $parts[0]; $changed = $false
+        for ($i = 1; $i -lt $parts.Count; $i++) {
+            $acc += '\' + $parts[$i]
+            $at = try { [IO.File]::GetAttributes($acc) } catch { break }
+            if (-not ($at -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            $g = try { Get-Item -LiteralPath $acc -Force -ErrorAction Stop } catch { continue }
+            if ([string]$g.LinkType -notin @('Junction', 'SymbolicLink')) { continue }   # OneDrive apod. nejsou odkazy
+            $to = [string]@($g.Target)[0]
+            if (-not $to -or $to -match '^(\\\\\?\\)?Volume\{') { continue }             # připojený disk
+            if (-not [IO.Path]::IsPathRooted($to)) { if ($to -match '^(UNC|GLOBALROOT)\\') { return "\\?\$to" }; $to = Join-Path ([IO.Path]::GetDirectoryName($acc)) $to }
+            $rest = @($parts | Select-Object -Skip ($i + 1)) -join '\'
+            $cur = if ($to -match '^\\\\') { $to } else { [IO.Path]::GetFullPath($to).TrimEnd('\') }
+            if ($rest) { $cur = "$cur\$rest" }
+            $changed = $true; break
+        }
+        if (-not $changed) { return $cur }
+    }
+    throw "Příliš mnoho odkazů v cestě $Path."
+}
+
+function Get-IpUserPathProblem {
+    <#
+    .SYNOPSIS
+        Cestu si určuje uživatel (registr, odkazy), ale kopíruje se s právy správce: nesmí mířit do Windows, Program Files,
+        ProgramData, cizího profilu ani kořene systémového disku. '' = v pořádku (profil, jiný disk, běžná složka).
+    #>
+    param([Parameter(Mandatory)] [string] $Path, [Parameter(Mandatory)] [string] $ProfilePath)
+    if ($Path.StartsWith('\\') -and $Path -notmatch '^\\\\[?.]\\') { return '' }   # složka na serveru se řeší zvlášť
+    try { $real = Get-IpRealPath $Path; $prof = Get-IpRealPath $ProfilePath } catch { return "cestu nejde ověřit ($($_.Exception.Message))" }
+    if ($real -notmatch '^[A-Za-z]:(\\|$)') { return "cesta vede mimo místní disk ($real)" }
+    $in = { param($a, $b) $b -and ($a + '\').StartsWith($b.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }
+    if (& $in $real $prof) { return '' }
+    $pub = [Environment]::GetEnvironmentVariable('PUBLIC')
+    foreach ($z in @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData, "$env:SystemDrive\System Volume Information", "$env:SystemDrive\Recovery", "$env:SystemDrive\`$Recycle.Bin")) {
+        if (& $in $real $z) { return "cesta vede do chráněné složky ($real)" }
+    }
+    if ((& $in $real ([IO.Path]::GetDirectoryName($prof))) -and -not (& $in $real $pub)) { return "cesta vede do profilu jiného uživatele ($real)" }
+    if ($real.Length -le 3 -and $real.Substring(0, 2) -eq $env:SystemDrive) { return "cesta vede do kořene systémového disku ($real)" }
+    return ''
+}
+
+function Assert-IpUserPath { param([string] $Path, [string] $ProfilePath)
+    if (-not (Test-IpAdmin)) { return }   # pod vlastním účtem uživatel víc práv nemá
+    $x = Get-IpUserPathProblem -Path $Path -ProfilePath $ProfilePath
+    if ($x) { throw "z bezpečnostních důvodů přeskočeno: $x" }
+}
+
+function Assert-IpRestoreTarget {
+    # Cíl obnovy včetně podsložek, které už existují a do kterých by se kopírovalo.
+    param([string] $Source, [string] $Dest, [string] $ProfilePath)
+    if (-not (Test-IpAdmin)) { return }
+    Assert-IpUserPath -Path $Dest -ProfilePath $ProfilePath
+    if ($Dest.StartsWith('\\') -or -not [IO.Directory]::Exists($Dest)) { return }
+    $st = New-Object 'System.Collections.Generic.Stack[object]'; $st.Push(@($Source, $Dest))
+    while ($st.Count) {
+        $c = $st.Pop()
+        $subs = try { [IO.Directory]::GetDirectories($c[0]) } catch { @() }
+        foreach ($s in $subs) {
+            $d = Join-Path $c[1] ([IO.Path]::GetFileName($s))
+            $at = try { [IO.File]::GetAttributes($d) } catch { continue }   # v cíli není
+            if ($at -band [IO.FileAttributes]::ReparsePoint) { Assert-IpUserPath -Path $d -ProfilePath $ProfilePath }
+            $st.Push(@($s, $d))
+        }
+    }
 }
 
 function Test-IpBkSkip { param([string] $Name, [string[]] $Patterns)
@@ -232,7 +304,8 @@ function Get-IpBackupItems {
     foreach ($f in $script:Folders) {
         $p = [string]$sf[$f.Id]
         $remote = $p.StartsWith('\\')
-        $exists = Test-Path -LiteralPath $p -PathType Container
+        # složku na serveru jako správce neotvírat (stejně se nezálohuje); cestu mimo povolené místo neměřit
+        $exists = if ($remote) { $true } elseif ((Test-IpAdmin) -and (Get-IpUserPathProblem -Path $p -ProfilePath $ProfilePath)) { $false } else { Test-Path -LiteralPath $p -PathType Container }
         $m = if ($exists -and -not $remote -and -not $NoSize) { Measure-IpFolder -Path $p } else { $null }
         $out.Add([pscustomobject]@{
                 Id = $f.Id; Group = 'folder'; Name = $f.Name; Path = $p; Dir = $f.Dir; Exists = $exists; Remote = $remote
@@ -243,6 +316,7 @@ function Get-IpBackupItems {
     foreach ($b in $script:Browsers) {
         $p = Join-Path $ProfilePath $b.Rel
         if (-not (Test-Path -LiteralPath $p -PathType Container)) { continue }
+        if ((Test-IpAdmin) -and (Get-IpUserPathProblem -Path $p -ProfilePath $ProfilePath)) { continue }
         $skip = if ($b.Kind -eq 'firefox') { $script:FirefoxSkip } else { $script:ChromiumSkip }
         $m = if ($NoSize) { $null } else { Measure-IpFolder -Path $p -SkipDirs $skip }
         $bm = if ($NoSize) { $null } elseif ($b.Kind -eq 'firefox') { Measure-IpFolder -Path $p -OnlyFiles @('places.sqlite', 'favicons.sqlite', '*.jsonlz4', 'profiles.ini', 'installs.ini') -MaxDepth 4 } else { Measure-IpFolder -Path $p -OnlyFiles @('Bookmarks', 'Bookmarks.bak') -MaxDepth 2 }
@@ -489,8 +563,9 @@ function Invoke-IpUserBackup {
             $name = $it.Name + $(if ($x.Mode -eq 'bookmarks') { ' – jen záložky' } elseif ($it.Group -eq 'browser') { ' – celý profil' } else { '' })
             $r = [ordered]@{ Id = $id; Name = $it.Name; Group = $(if ($id -eq 'dpapi') { 'dpapi' } else { $it.Group }); Mode = $x.Mode; Source = $src; Dir = $it.Dir; Size = [long]0; Files = 0; Result = ''; Message = '' }
             try {
-                if (-not (Test-Path -LiteralPath $src)) { throw "složka neexistuje ($src)" }
                 if ($it.Group -eq 'folder' -and $it.Remote) { throw 'složka je přesměrovaná na server – data už jsou zálohovaná tam' }
+                Assert-IpUserPath -Path $src -ProfilePath $u.ProfilePath
+                if (-not (Test-Path -LiteralPath $src)) { throw "složka neexistuje ($src)" }
                 if ($it.Group -eq 'browser' -and @(Get-IpRunningBrowsers -Sid $Sid -Ids @($id)).Count) { & $log 'Warning' "$($it.Name) je spuštěný – otevřené soubory (hesla, historie) nemusí jít zkopírovat. Zavřete ho." }
                 & $ev @{ Kind = 'bkitem'; Id = $id; State = 'run'; Message = $name }
                 & $log 'Info' "$name  ($src)"
@@ -593,6 +668,7 @@ function Get-IpFirefoxDefaultProfile {
     }
     if (-not $rel) { return '' }
     $full = if ([IO.Path]::IsPathRooted($rel)) { $rel } else { Join-Path $Root ($rel -replace '/', '\') }
+    if ($full -match '^[\\/]{2}') { return '' }   # síťová cesta z profiles.ini
     if (Test-Path -LiteralPath $full) { return $full }
     return ''
 }
@@ -642,7 +718,7 @@ function Repair-IpFirefoxProfiles {
     $ini = Read-IpIni $pf
     $profs = @($ini.Keys | Where-Object { $_ -match '^Profile\d+$' -and $ini[$_]['Path'] })
     if (-not $profs.Count) { return '' }
-    $full = { param($sec) $p = [string]$ini[$sec]['Path']; if ([string]$ini[$sec]['IsRelative'] -ne '0') { Join-Path $Root ($p -replace '/', '\') } else { $p } }
+    $full = { param($sec) $p = [string]$ini[$sec]['Path']; if ([string]$ini[$sec]['IsRelative'] -ne '0') { Join-Path $Root ($p -replace '/', '\') } elseif ($p -match '^[\\/]{2}') { Join-Path $Root '_neplatna-cesta' } else { $p } }
     $alive = { param($sec) $f = & $full $sec; (Test-Path -LiteralPath (Join-Path $f 'prefs.js')) -or (Test-Path -LiteralPath (Join-Path $f 'places.sqlite')) }
     # který profil: ten, který uživatel používal (installs.ini / [Install] zálohy), pak Default=1, pak největší places.sqlite
     $cands = New-Object System.Collections.Generic.List[string]
@@ -729,6 +805,7 @@ function Invoke-IpUserRestore {
                     if (-not $sameAccount) { throw 'jiný účet než v záloze – klíče DPAPI patří jen původnímu účtu' }
                     $dst = Join-Path $u.ProfilePath $script:Dpapi.Rel
                     # nikdy nepřepsat stávající klíče (ani soubor Preferred) – jen doplnit staré
+                    Assert-IpRestoreTarget -Source $src -Dest $dst -ProfilePath $u.ProfilePath
                     $opt = @(Get-IpCopyOptions) + @('/XC', '/XN', '/XO')
                     $rc = Invoke-IpRobocopy -Source $src -Dest $dst -Options $opt -LogFile $logFile -State $State
                     $note = 'staré klíče doplněny, hesla Chrome/Edge půjdou přečíst'
@@ -737,6 +814,7 @@ function Invoke-IpUserRestore {
                     $t = @($targets | Where-Object Id -eq $id)[0]
                     $dst = if ($t) { $t.Path } else { Join-Path $u.ProfilePath $def.Default }
                     if ($dst.StartsWith('\\')) { $note = 'složka uživatele je přesměrovaná na server' }
+                    Assert-IpRestoreTarget -Source $src -Dest $dst -ProfilePath $u.ProfilePath
                     if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
                     $rc = Invoke-IpRobocopy -Source $src -Dest $dst -Options (Get-IpCopyOptions -NoOverwriteNewer) -LogFile $logFile -OnProgress $onp -State $State
                     $note = (@($note, "do $dst") | Where-Object { $_ }) -join ' · '
@@ -744,6 +822,7 @@ function Invoke-IpUserRestore {
                 else {
                     if (@(Get-IpRunningBrowsers -Sid $u.Sid -Ids @($id)).Count) { throw "$($def.Name) je u uživatele spuštěný – zavřete ho a obnovte znovu" }
                     $dst = Join-Path $u.ProfilePath $def.Rel
+                    Assert-IpRestoreTarget -Source $src -Dest $dst -ProfilePath $u.ProfilePath
                     if ($mode -eq 'full') {
                         # Firefox: zapamatovat instalace Firefoxu na tomto PC dřív, než se původní data odloží
                         $ffHashes = if ($def.Kind -eq 'firefox') { @(Get-IpFirefoxInstallHashes -Root $dst) } else { @() }
@@ -763,6 +842,7 @@ function Invoke-IpUserRestore {
                     }
                     elseif ($def.Kind -eq 'firefox') {
                         $tp = if (Test-Path -LiteralPath $dst) { Get-IpFirefoxDefaultProfile -Root $dst } else { '' }
+                        if ($tp) { Assert-IpUserPath -Path $tp -ProfilePath $u.ProfilePath }
                         if (-not $tp) {
                             # Firefox tu ještě nebyl: stačí nakopírovat záložky i se seznamem profilů
                             $ffHashes = if (Test-Path -LiteralPath $dst) { @(Get-IpFirefoxInstallHashes -Root $dst) } else { @() }

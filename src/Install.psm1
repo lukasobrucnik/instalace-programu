@@ -254,13 +254,13 @@ function Install-IpFont {
     try { Add-Type -AssemblyName System.Drawing; $pfc = New-Object System.Drawing.Text.PrivateFontCollection; $pfc.AddFontFile($Path); $family = $pfc.Families[0].Name; $pfc.Dispose() } catch { }
     $regName = '{0} ({1})' -f $family, $(if ($Path -match '\.otf$') { 'OpenType' } else { 'TrueType' })
     if ($Scope -eq 'user') {
-        $dir = Join-Path $User.ProfilePath 'AppData\Local\Microsoft\Windows\Fonts'
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-        $dest = Join-Path $dir $name
-        Copy-Item -LiteralPath $Path -Destination $dest -Force -ErrorAction Stop
-        $key = "Registry::HKEY_USERS\$($User.Sid)\Software\Microsoft\Windows NT\CurrentVersion\Fonts"
-        if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-        New-ItemProperty -Path $key -Name $regName -Value $dest -PropertyType String -Force -ErrorAction Stop | Out-Null
+        # Profil ovládá uživatel: kopie i registr pod ním, ne s právy správce / SYSTEM (podvržená složka).
+        $dest = Join-Path $User.ProfilePath "AppData\Local\Microsoft\Windows\Fonts\$name"
+        $q = { param($x) "'" + ([string]$x -replace "'", "''") + "'" }
+        $cmd = "`$ErrorActionPreference='Stop'; `$d=Split-Path -Parent {0}; [void](New-Item -ItemType Directory -Path `$d -Force); Copy-Item -LiteralPath {1} -Destination {0} -Force; `$k='HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'; if (-not (Test-Path `$k)) {{ [void](New-Item -Path `$k -Force) }}; [void](New-ItemProperty -Path `$k -Name {2} -Value {0} -PropertyType String -Force)" -f (& $q $dest), (& $q $Path), (& $q $regName)
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+        $rc = Invoke-IpAsUser -User $User -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Arguments "-NoProfile -WindowStyle Hidden -EncodedCommand $enc" -TimeoutMinutes 3
+        if ($rc -ne 0) { throw "Písmo se pod uživatelem nepodařilo nainstalovat (kód $rc)." }
     }
     else {
         $dest = Join-Path $env:windir "Fonts\$name"
@@ -356,7 +356,8 @@ function Install-IpPrerequisite {
     Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $Item.Id; Status = 'running'; Message = "instaluji součást $($p.name)…" }
     $loc = Join-Path $WorkDir ([string]$p.file)
     Copy-Item -LiteralPath $srcFile -Destination $loc -Force -ErrorAction Stop
-    if ((Get-AuthenticodeSignature -LiteralPath $loc).Status -ne 'Valid') { throw "Součást $($p.name) nemá platný podpis – z bezpečnostních důvodů se nespustí." }
+    $ps = Get-AuthenticodeSignature -LiteralPath $loc
+    if ($ps.Status -ne 'Valid' -or ([string]$p.publisher -and $ps.SignerCertificate.Subject -notmatch [string]$p.publisher)) { throw "Součást $($p.name) nemá platný podpis – z bezpečnostních důvodů se nespustí." }
     $r = Start-IpProcess -FilePath $loc -Arguments ([string]$p.args) -Visible $false -Item $Item -Settings $Settings -Queue $Queue -State $State
     if ($r.TimedOut -or $r.ExitCode -notin @(0, 3010, 1641, 1638)) { Write-IpLog -Settings $Settings -Queue $Queue -Level Warning -Message "  Součást $($p.name) se nenainstalovala (kód $($r.ExitCode)) – pokračuji." }
     else { Write-IpLog -Settings $Settings -Queue $Queue -Message "  Součást $($p.name) nainstalována." }
@@ -485,7 +486,9 @@ function Invoke-IpNasInstall {
     if ($kind -notin @('font', 'zip')) {
         $sig = Get-AuthenticodeSignature -LiteralPath $local -ErrorAction SilentlyContinue
         if ($sig -and $sig.Status -eq 'HashMismatch') { throw 'Podpis instalátoru nesouhlasí – soubor na NAS je poškozený nebo změněný. Z bezpečnostních důvodů se nespustí.' }
-        if ($it.TrustCertificates -and $sig.Status -eq 'Valid') { if (Add-IpTrustedPublisher -Path $local) { Write-IpLog -Settings $Settings -Queue $Queue -Message "  Vydavatel $($sig.SignerCertificate.GetNameInfo('SimpleName', $false)) přidán mezi důvěryhodné (bez dotazu na ovladač)." } }
+        # Sophos jen s platným podpisem Sophos Ltd (úvodní kontrola to tak i hlásí)
+        if ($it.Type -eq 'sophos' -and ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O="?Sophos')) { throw 'Instalátor Sophos nemá platný podpis firmy Sophos. Z bezpečnostních důvodů se nespustí.' }
+        if ($it.TrustCertificates -and $sig.Status -eq 'Valid' -and (-not $it.TrustPublisher -or $sig.SignerCertificate.Subject -match $it.TrustPublisher)) { if (Add-IpTrustedPublisher -Path $local) { Write-IpLog -Settings $Settings -Queue $Queue -Message "  Vydavatel $($sig.SignerCertificate.GetNameInfo('SimpleName', $false)) přidán mezi důvěryhodné (bez dotazu na ovladač)." } }
     }
     $userScope = $Entry.Scope -eq 'user'
     $extra = [Environment]::ExpandEnvironmentVariables([string](Get-IpValue $it.Args $(if ($kind -eq 'msi') { 'msi' } elseif ($kind -eq 'msix') { 'msix' } else { 'exe' }) ''))
@@ -499,7 +502,7 @@ function Invoke-IpNasInstall {
         $setup = @(Get-ChildItem -LiteralPath $x -Recurse -Filter 'setup.exe' -File | Sort-Object { $_.FullName.Length })[0]
         if (-not $setup) { throw 'V archivu chybí setup.exe.' }
         $sg = Get-AuthenticodeSignature -LiteralPath $setup.FullName
-        if ($sg.Status -in @('HashMismatch', 'NotSigned') -or -not $sg.SignerCertificate -or $sg.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'setup.exe v archivu nemá platný podpis Microsoftu – z bezpečnostních důvodů se nespustí.' }
+        if ($sg.Status -ne 'Valid' -or -not $sg.SignerCertificate -or $sg.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'setup.exe v archivu nemá platný podpis Microsoftu – z bezpečnostních důvodů se nespustí.' }
         Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $it.Id; Status = 'attn'; Message = 'otevřelo se okno instalátoru – zadejte klíč a dokončete ho' }
         Send-IpEvent -Queue $Queue -Data @{ Kind = 'interactive'; Id = $it.Id; On = $true }
         try { $w = Start-IpProcess -FilePath $setup.FullName -Arguments '' -Visible $true -Silent $false -Item $it -Settings $Settings -Queue $Queue -State $State }
