@@ -360,7 +360,7 @@ function Invoke-IpBrokerJob {
         if (-not $it) { $fail = 'Program není v katalogu. Ruční výjimky z okna Obsah NAS bez práv správce instalovat nejde – nainstaluje je IT.' }
         else {
             $scope = if ([string]$ri.Scope -in @('all', 'user')) { [string]$ri.Scope } else { '' }
-            $ver = if ([string]$ri.Version -match '^[\w.,\- ]{0,64}$') { [string]$ri.Version } else { '' }
+            $ver = if ([string]$ri.Version -match '^[\w.,\- ·]{0,64}$') { [string]$ri.Version } else { '' }
             $ol = [string](Get-IpValue $ri 'OfficeLang' ''); if (@($Catalog.OfficeLanguages | ForEach-Object Id) -notcontains $ol) { $ol = '' }
             $pe = Resolve-IpPlanEntry -Item $it -Index $Index -Ctx $ctx -Version $ver -Scope $scope -OfficeLang $ol
             if ($pe.Ok) { $plan.Add($pe) } else { $fail = $pe.Reason }

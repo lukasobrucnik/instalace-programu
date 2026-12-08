@@ -41,7 +41,8 @@
     { "path": "TeamViewer/win7", "reason": "verze pro Windows 7" },
     { "path": "TeamViewer/schelling", "reason": "TeamViewer jiné firmy" },
     { "path": "TeamViewer/TeamViewer_MSI32", "reason": "32bitová verze" },
-    { "path": "TeamViewer/custom_alfun/260708", "reason": "archivy a rozpracovaná konfigurace TeamVieweru" },
+    { "path": "TeamViewer/custom_alfun", "reason": "starší firemní balíčky TeamViewer 15.71 s vlastní konfigurací (CUSTOMCONFIGID) – vypadají nastavené, ale zařízení se k účtu nepřiřadí; nahrazeno TeamViewer_MSI64" },
+    { "path": "TeamViewer/TeamViewer_MSI64/_bak", "reason": "záloha starších instalátorů TeamVieweru" },
     { "path": "MS Teams/pers", "reason": "klasické Teams pro osobní účet" },
     { "path": "SophosInstall/uninstall", "reason": "nástroje pro odinstalaci Sophosu" },
     { "path": "AI", "reason": "doplňky prohlížeče a online instalátory AI nástrojů" }
@@ -56,9 +57,7 @@
     { "path": "*mac*.zip", "reason": "instalátor pro macOS", "risk": "warn" },
     { "path": "*Portable*", "reason": "přenosná verze – neinstaluje se", "risk": "warn" },
     { "path": "*QS*", "reason": "TeamViewer QuickSupport – jiná varianta než firemní", "risk": "warn" },
-    { "path": "TeamViewer/custom_alfun/Host/*", "reason": "TeamViewer Host – jiná varianta než firemní", "risk": "warn" },
-    { "path": "TeamViewer/custom_alfun/TeamViewer_Host_Setup.exe", "reason": "TeamViewer Host – jiná varianta než firemní", "risk": "warn" },
-    { "path": "TeamViewer/TeamViewer_MSI64/Host/*", "reason": "TeamViewer Host – jiná varianta než firemní", "risk": "warn" },
+    { "path": "TeamViewer/TeamViewer_Setup_x64.exe", "reason": "instalátor TeamViewer EXE (NSIS) – s balíčky MSI se navzájem blokuje; používá se TeamViewer_MSI64", "risk": "warn" },
     { "path": "*uninstall*", "reason": "odinstalační nástroj", "risk": "err" },
     { "path": "*helppack*", "reason": "jazykový balíček nápovědy, ne program", "risk": "warn" },
     { "path": "*langpack*", "reason": "jazykový balíček, ne program", "risk": "warn" },
@@ -113,13 +112,15 @@
     },
     {
       "id": "teamviewer", "name": "TeamViewer", "category": "zaklad", "required": true,
-      "match": "^TeamViewer/(custom_alfun/Full/|TeamViewer_MSI64/Full/)?TeamViewer_(Full|Setup_x64)\\.(msi|exe)$",
-      "rank": ["custom_alfun/Full/", "TeamViewer_MSI64/Full/"], "prefer": ["msi", "exe"],
-      "args": { "exe": "/S" },
-      "winget": "TeamViewer.TeamViewer", "sources": ["nas", "winget"], "scope": "machine",
-      "why": "Vzdálená podpora běží jako služba pro celý počítač. Firemní verze (custom_alfun) má přednost.",
-      "detect": "^TeamViewer", "closeProcesses": ["TeamViewer"]
-    },
+      "match": "^TeamViewer/TeamViewer_MSI64/(Host|Full)/TeamViewer_(Host|Full)\\.msi$",
+      "rank": ["/Host/", "/Full/"], "prefer": ["msi"],
+      "variants": [
+        { "id": "host", "label": "pro PC", "path": "/Host/", "detect": "^TeamViewer Host", "winget": "TeamViewer.TeamViewer.Host" },
+        { "id": "full", "label": "pro správu", "path": "/Full/", "detect": "^TeamViewer( \\d+)?$", "winget": "TeamViewer.TeamViewer" }
+      ],
+      "winget": "TeamViewer.TeamViewer.Host", "sources": ["nas", "winget"], "scope": "machine",
+      "why": "Pro PC (Host) = jen vzdálený přístup na tento počítač, výchozí. Pro správu (Full) = plný TeamViewer pro IT. Na PC, kde už je jedna varianta, se ponechá; druhá se ji nainstaluje až po výslovném výběru (stávající se nejdřív odinstaluje – navzájem se blokují).",
+      "detect": "^TeamViewer", "closeProcesses": ["TeamViewer"]    },
 
     {
       "id": "m365", "name": "Microsoft 365 Apps", "category": "ms365", "type": "office",

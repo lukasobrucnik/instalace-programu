@@ -286,7 +286,7 @@ Soubory `.cmd` musí být **bez** BOM a s konci řádků CRLF (`Add-Bom.ps1` to 
   upozornění u softwaru výrobce a nezbytných součástí), `-CleanupReport`. AnyDesk už není povinný základ – je jen
   volitelný (IT a správa) a není v žádném balíčku. Vzhled: tabulka a tlačítka na 1366 px, hlášení nad otevřeným oknem,
   pravdivý souhrn, čas průběhu, jedno tlačítko Zkusit znovu. Sophos: výchozí je nejnovější `SophosSetup.exe`, starší jde vybrat
-  s upozorněním; BNS 5 s automatickým nastavením zástupce; XDR Sensor (jen detekce, bez ochrany) je vyloučený. Microsoft Office 2007 až 2024 v katalogu a výběr jazyka Office
+  s upozorněním; TeamViewer: výchozí Host (pro PC), Full (pro správu) na výběr, nainstalovaná varianta se zachová; BNS 5 s automatickým nastavením zástupce; XDR Sensor (jen detekce, bez ochrany) je vyloučený. Microsoft Office 2007 až 2024 v katalogu a výběr jazyka Office
   (CZ, SK, PL, HU, ENG), `-OfficeLanguage`. Kontrola místa před zálohou, úklid starých logů. Opraveno: porovnání
   verzí (10.0 bylo starší než 9.0), chybové kódy instalací pro uživatele, neúplná záloha na českých Windows hlásila
   0 chyb, cesta AnyDesku, ztracené řádky logu, návrat NAS po výpadku, `-Items a,b` přes `-File`, okno zaseknuté

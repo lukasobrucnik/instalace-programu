@@ -62,6 +62,27 @@ function Get-IpInstalledState {
 
 #region Plán: odkud a pro koho
 
+$script:VariantCache = @{ At = [datetime]::MinValue; Entries = @() }
+function Get-IpInstalledVariant {
+    <#
+    .SYNOPSIS
+        Která varianta programu je na PC (TeamViewer Host / Full): objekt varianty s ProductCode, nebo $null.
+        Registr se čte nejvýš jednou za 30 s (plán se počítá pro každou položku).
+    #>
+    param([Parameter(Mandatory)] $Item, [switch] $Fresh)
+    if (-not @($Item.Variants).Count) { return $null }
+    if ($Fresh -or ((Get-Date) - $script:VariantCache.At).TotalSeconds -gt 30) {
+        $script:VariantCache = @{ At = Get-Date; Entries = @(foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+                    Get-ItemProperty -Path $k -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName } |
+                        ForEach-Object { [pscustomobject]@{ Name = [string]$_.DisplayName; Code = [string]$_.PSChildName; Msi = ($_.PSObject.Properties['WindowsInstaller'] -and $_.WindowsInstaller -eq 1) } }
+                }) }
+    }
+    foreach ($v in @($Item.Variants)) {
+        $e = @($script:VariantCache.Entries | Where-Object { $_.Name -match $v.Detect })[0]
+        if ($e) { return [pscustomobject]@{ Id = $v.Id; Label = $v.Label; Path = $v.Path; Name = $e.Name; Code = $e.Code; Msi = $e.Msi } }
+    }
+    return $null
+}
 function Resolve-IpPlanEntry {
     <#
     .SYNOPSIS
@@ -84,6 +105,8 @@ function Resolve-IpPlanEntry {
     $cand = $null
     if ($cands.Count) {
         if ($Version) { $cand = @($cands | Where-Object Version -eq $Version) | Select-Object -First 1 }
+        # bez výslovné volby: varianta, která už na PC je (TeamViewer pro správu se nenahradí sám od sebe)
+        if (-not $cand -and @($Item.Variants).Count) { $iv = Get-IpInstalledVariant -Item $Item; if ($iv) { $cand = @($cands | Where-Object { ('/' + $_.Rel) -like "*$($iv.Path)*" }) | Select-Object -First 1 } }
         if (-not $cand) { $cand = @($cands | Where-Object Recommended) + @($cands) | Select-Object -First 1 }
     }
     $nasUsable = $Ctx.NasOk -and $cand -and (-not $Item.NasNeedsInternet -or $Ctx.NetOk) -and -not ($Index -and $Index.FromCache -and -not $Item.Exception)
@@ -126,6 +149,7 @@ function Resolve-IpPlanEntry {
     return [pscustomobject]@{
         Ok = $true; Item = $Item; Source = $source; Candidate = $(if ($source -eq 'nas') { $cand } else { $null })
         Version = $(if ($source -eq 'nas') { $cand.Version } else { 'winget' }); Scope = $want; Note = $note
+        Variant = $(if (@($Item.Variants).Count) { if ($cand) { Get-IpVariant -Item $Item -Rel $cand.Rel } else { @($Item.Variants)[0] } } else { $null })
         CanFallback = ($source -eq 'nas' -and $wingetUsable); OfficeLang = $(if ($Item.Type -eq 'office') { $OfficeLang } else { '' })
     }
 }
@@ -423,7 +447,8 @@ function New-IpResult {
 function Invoke-IpWinget {
     param($Entry, $Ctx, $Settings, $Queue, $State, [string] $WorkDir)
     $it = $Entry.Item
-    $wargs = "install --id $($it.Winget) --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget"
+    $wid = if ($Entry.PSObject.Properties['Variant'] -and $Entry.Variant -and $Entry.Variant.Winget) { $Entry.Variant.Winget } else { $it.Winget }
+    $wargs = "install --id $wid --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget"
     if ($it.Type -eq 'office') {
         $cfg = Join-Path $WorkDir 'office.xml'; New-IpOfficeConfig -Path $cfg -ProductId $(if ($it.OfficeProduct) { $it.OfficeProduct } else { $Settings.OfficeProductId }) -Language $(if ($Entry.OfficeLang) { $Entry.OfficeLang } else { [string]$Ctx.Lang }) -Channel $(if ($it.OfficeChannel) { $it.OfficeChannel } else { 'Current' }) -Full:([bool]$it.OfficeFull)
         Write-IpLog -Settings $Settings -Queue $Queue -Message "  Office: $(if ($it.OfficeProduct) { $it.OfficeProduct } else { $Settings.OfficeProductId }), jazyk $(if ($Entry.OfficeLang) { $Entry.OfficeLang } elseif ($Ctx.Lang) { $Ctx.Lang } else { 'podle Windows' })"
@@ -589,7 +614,24 @@ function Install-IpEntry {
 
     # Už nainstalováno ve stejné nebo novější verzi -> přeskočit.
     $inst = if ($Installed) { $Installed[$it.Id] } else { $null }
-    # Office ve vybraném jazyce, který na PC ještě není: nepřeskakovat, jazyk se doplní.
+    # Jiná varianta než vybraná (TeamViewer Host / Full se navzájem blokují): nejdřív odinstalovat stávající.
+    if ($Entry.PSObject.Properties['Variant'] -and $Entry.Variant) {
+        $iv = Get-IpInstalledVariant -Item $it -Fresh
+        if ($iv -and $iv.Id -ne $Entry.Variant.Id) {
+            $inst = $null
+            if (-not $iv.Msi -or $iv.Code -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { return New-IpResult -Entry $Entry -Result 'Failed' -ExitCode $null -Message "na PC je $($iv.Name), který nejde odinstalovat automaticky" -Problem ([pscustomobject]@{ Title = "$($it.Name): nejdřív odinstalujte $($iv.Name)"; What = "Na PC je $($iv.Name) (jiná varianta, ne z MSI). S vybranou variantou se navzájem blokují."; Tried = 'Zjištěna nainstalovaná varianta.'; Check = @("Odinstalujte $($iv.Name) (Vyčistit PC nebo Nastavení → Aplikace).", 'Pak klikněte na Zkusit znovu.') }) -Started $started -Source $Entry.Source }
+            Send-IpEvent -Queue $Queue -Data @{ Kind = 'item'; Id = $it.Id; Status = 'running'; Message = "odinstalovávám $($iv.Name) ($($iv.Label))…" }
+            Write-IpLog -Settings $Settings -Queue $Queue -Message "  Na PC je $($iv.Name) ($($iv.Label)) – odinstalovávám před instalací varianty $($Entry.Variant.Label)."
+            if (@($it.CloseProcesses).Count) { Stop-IpAppProcesses -Names $it.CloseProcesses -Settings $Settings -Queue $Queue }
+            [void](Wait-IpMsiIdle -MaxMinutes 10)
+            $ul = Join-Path $Settings.LogDirectory ('{0}_{1:yyyyMMdd-HHmmss}_odinstalace.log' -f $it.Id, (Get-Date))
+            $w = Start-IpProcess -FilePath 'msiexec.exe' -Arguments "/x $($iv.Code) /qn /norestart REBOOT=ReallySuppress /L*v `"$ul`"" -Visible $false -Item $it -Settings $Settings -Queue $Queue -State $State
+            if ($w.TimedOut -or $w.ExitCode -notin @(0, 3010, 1641, 1605)) {
+                return New-IpResult -Entry $Entry -Result 'Failed' -ExitCode $w.ExitCode -Message "$($iv.Name) nejde odinstalovat (kód $($w.ExitCode))" -Problem ([pscustomobject]@{ Title = "$($it.Name): stávající $($iv.Name) nejde odinstalovat"; What = "Odinstalace skončila kódem $($w.ExitCode). Bez ní se vybraná varianta nenainstaluje."; Tried = "msiexec /x $($iv.Code)"; Check = @("Odinstalujte $($iv.Name) ručně (Nastavení → Aplikace).", 'Pak klikněte na Zkusit znovu.') }) -Started $started -Source $Entry.Source
+            }
+            Write-IpLog -Settings $Settings -Queue $Queue -Message "  $($iv.Name) odinstalován."
+        }
+    }    # Office ve vybraném jazyce, který na PC ještě není: nepřeskakovat, jazyk se doplní.
     if ($inst -and $inst.Installed -and $Entry.OfficeLang -and -not @(Get-IpUninstallEntries | Where-Object { $_.DisplayName -match $it.Detect -and $_.DisplayName -like "* - $($Entry.OfficeLang)" }).Count) { $inst = $null }
     if ($inst -and $inst.Installed -and -not $it.Exception) {
         $sameScope = $Entry.Scope -eq 'user' -or $inst.Scope -eq 'all'
@@ -702,5 +744,5 @@ function Invoke-IpInstallBatch {
 #endregion
 
 Export-ModuleMember -Function @(
-    'Get-IpInstalledState', 'Resolve-IpPlanEntry', 'Get-IpCodeInfo', 'Install-IpEntry', 'Invoke-IpInstallBatch', 'Install-IpFont', 'Get-IpTreeWindows'
+    'Get-IpInstalledState', 'Get-IpInstalledVariant', 'Resolve-IpPlanEntry', 'Get-IpCodeInfo', 'Install-IpEntry', 'Invoke-IpInstallBatch', 'Install-IpFont', 'Get-IpTreeWindows'
 )

@@ -58,6 +58,7 @@ function Read-IpCatalog {
             TrustCertificates = [bool](Get-IpValue $it 'trustCertificates' $false); TrustPublisher = [string](Get-IpValue $it 'trustPublisher' ''); Notes = [string](Get-IpValue $it 'notes' '')
             OfficeProduct = [string](Get-IpValue $it 'officeProduct' ''); OfficeChannel = [string](Get-IpValue $it 'officeChannel' 'Current')
             OfficeFull = [bool](Get-IpValue $it 'officeFull' $false); Folder = [string](Get-IpValue $it 'folder' '')
+            Variants = @(Get-IpValue $it 'variants' @() | ForEach-Object { [pscustomobject]@{ Id = [string]$_.id; Label = [string]$_.label; Path = [string]$_.path; Detect = [string]$_.detect; Winget = [string](Get-IpValue $_ 'winget' '') } })
             Prerequisite = (Get-IpValue $it 'prerequisite'); ShortcutArgs = (Get-IpValue $it 'shortcutArgs')
             Exception = $false
         }
@@ -201,9 +202,18 @@ function Test-IpLike {
     return ($Rel -like $Pattern) -or ($Rel -like "$Pattern/*")
 }
 
+function Get-IpVariant {
+    # Varianta programu podle cesty instalátoru (TeamViewer Host / Full), nebo $null.
+    param($Item, [string] $Rel)
+    foreach ($v in @($Item.Variants)) { if ($v.Path -and ("/$Rel") -like "*$($v.Path)*") { return $v } }
+    return $null
+}
+
 function Resolve-IpVersion {
     param($Item, [string] $Rel, $Meta, [datetime] $Modified)
-    if ($Item.VersionRegex) {
+    # u variant (TeamViewer pro PC / pro správu) se k číslu verze přidá popisek, jinak by se stejná verze sloučila
+    $vr = Get-IpVariant -Item $Item -Rel $Rel
+    if ($vr) { return "$(Resolve-IpVersion -Item ([pscustomobject]@{ VersionRegex = $Item.VersionRegex; VersionFormat = $Item.VersionFormat; Variants = @() }) -Rel $Rel -Meta $Meta -Modified $Modified) · $($vr.Label)" }    if ($Item.VersionRegex) {
         $m = [regex]::Match([IO.Path]::GetFileName($Rel), $Item.VersionRegex, 'IgnoreCase')
         if (-not $m.Success) { $m = [regex]::Match($Rel, $Item.VersionRegex, 'IgnoreCase') }
         if ($m.Success) { return $m.Result($Item.VersionFormat) }
@@ -328,6 +338,9 @@ function Invoke-IpNasScan {
                 if ($da -ne $db) { if ($da) { return 1 } else { return -1 } }
                 $c = Compare-IpVersion $b.Version $a.Version
                 if ($c -ne 0) { return $c }
+                # stejná verze: pořadí 'rank' z katalogu (TeamViewer pro PC před verzí pro správu)
+                $ra = 99; $rb = 99; for ($i = 0; $i -lt $it.Rank.Count; $i++) { if ($ra -eq 99 -and $a.Rel -like "*$($it.Rank[$i])*") { $ra = $i }; if ($rb -eq 99 -and $b.Rel -like "*$($it.Rank[$i])*") { $rb = $i } }
+                if ($ra -ne $rb) { return $ra.CompareTo($rb) }
                 return $b.Modified.CompareTo($a.Modified)
             })
         $rec = @($list | Where-Object { $_.Rel -notmatch $script:UnstableRe -and $_.Version -notmatch $script:UnstableRe }) | Select-Object -First 1
@@ -381,6 +394,6 @@ function Get-IpCandidates {
 #endregion
 
 Export-ModuleMember -Function @(
-    'Read-IpCatalog', 'Get-IpMsiProperties', 'Get-IpInstallerKind', 'Get-IpDefaultSilentArgs', 'Get-IpFileMeta',
+    'Read-IpCatalog', 'Get-IpVariant', 'Get-IpMsiProperties', 'Get-IpInstallerKind', 'Get-IpDefaultSilentArgs', 'Get-IpFileMeta',
     'Invoke-IpNasScan', 'ConvertFrom-IpIndexJson', 'Get-IpCandidates', 'Read-IpIndexCache'
 )

@@ -730,7 +730,11 @@ function Get-IpNotes {
         if ($have.Count) { $n.Add(@('warn', ("$($i.Name): na počítači už je " + (($have | ForEach-Object Name) -join ', ') + '. Nejdřív ho odinstalujte (Vyčistit PC) a restartujte.'))) }
     }
     foreach ($i in @($offSel | Where-Object Category -eq 'msoffice')) { $n.Add(@('info', "$($i.Name): $($i.Why)")) }
-    $skip = @($sel | Where-Object { $plans[$_.Id].Ok -and (Get-IpStatusText $_)[0] -eq 'ok' -and -not $_.Exception -and -not $plans[$_.Id].OfficeLang })
+    foreach ($i in @($sel | Where-Object { @($_.Variants).Count -and $plans[$_.Id].Ok -and $plans[$_.Id].Variant })) {
+        $iv = Get-IpInstalledVariant -Item $i
+        if ($iv -and $iv.Id -ne $plans[$i.Id].Variant.Id) { $n.Add(@('warn', "$($i.Name): na PC je varianta $($iv.Label) – před instalací varianty $($plans[$i.Id].Variant.Label) se odinstaluje.")) }
+    }
+    $skip = @($sel | Where-Object { $plans[$_.Id].Ok -and (Get-IpStatusText $_)[0] -eq 'ok' -and -not ($_.Variants -and (Get-IpInstalledVariant -Item $_) -and (Get-IpInstalledVariant -Item $_).Id -ne $plans[$_.Id].Variant.Id) -and -not $_.Exception -and -not $plans[$_.Id].OfficeLang })
     if ($skip.Count) { $n.Add(@('na', ('Už nainstalováno, přeskočí se: ' + (($skip | ForEach-Object Name) -join ', ') + '.'))) }
     # Čárka: jediné upozornění (pole dvou řetězců) by se jinak rozbalilo na dva řetězce.
     return , $n.ToArray()
