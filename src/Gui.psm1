@@ -579,6 +579,7 @@ function Set-IpColumns {
 function Confirm-IpVersion { param([string] $Id, [string] $Version)
     # Starší Sophos: upozornit, že výsledek je stejný, jen to trvá déle. Vrací $true = vybrat.
     $it = $script:S.Catalog.ById[$Id]
+    if ($it -and @($it.Variants).Count) { return (Confirm-IpVariant -Item $it -Version $Version) }
     if (-not $it -or $it.Type -ne 'sophos') { return $true }
     $cands = @(Get-IpCandidates -Index $script:S.Index -ItemId $Id)
     $rec = @($cands | Where-Object Recommended)[0]
@@ -587,6 +588,32 @@ function Confirm-IpVersion { param([string] $Id, [string] $Version)
         "Doporučený je $($rec.Version). Se starším instalátorem $Version se dostanete ke stejné verzi – Sophos se hned po instalaci sám aktualizuje.",
         'Jen to potrvá déle a stáhne se víc dat. Starší instalátor použijte jen když nový nefunguje.') -Buttons @(, @('go', 'Přesto použít starší', 'Btn'))
     return [bool]$a
+}
+function Confirm-IpVariant { param($Item, [string] $Version)
+    # TeamViewer Host / Full se navzájem vylučují. Když je na PC jiná varianta než vybraná, malé okno nabídne:
+    # přejít na vybranou (stávající se odinstaluje), ponechat stávající (a aktualizovat, je-li novější), nebo nic.
+    # Vrací $true = vybranou verzi použít; jinak výběr nastaví samo (nebo nechá beze změny).
+    $cands = @(Get-IpCandidates -Index $script:S.Index -ItemId $Item.Id)
+    $sel = @($cands | Where-Object Version -eq $Version)[0]
+    $sv = if ($sel) { Get-IpVariant -Item $Item -Rel $sel.Rel } else { $null }
+    $iv = Get-IpInstalledVariant -Item $Item
+    if (-not $sv -or -not $iv -or $iv.Id -eq $sv.Id) { return $true }
+    $cur = @($cands | Where-Object { ('/' + $_.Rel) -like "*$($iv.Path)*" })[0]
+    $st = $script:S.Installed[$Item.Id]; $have = if ($st -and $st.Version) { [string]$st.Version } else { '' }
+    $curNum = if ($cur) { ($cur.Version -split ' · ')[0] } else { '' }
+    $upd = $cur -and $have -and (Compare-IpVersion $curNum $have) -gt 0
+    $short = @{ host = 'Host'; full = 'Full' }
+    $lines = @(
+        "Na tomto PC je $($iv.Name) – varianta $($iv.Label)$(if ($have) { ", verze $have" }). Vybrali jste variantu $($sv.Label). Obě nemohou být nainstalované zároveň.",
+        '•  pro PC (Host): jen vzdálený přístup na tento počítač, běží na pozadí – pro běžné uživatele.',
+        '•  pro správu (Full): plný TeamViewer pro připojování k jiným počítačům – pro IT.',
+        $(if (-not $cur) { "Instalátor varianty $($iv.Label) na NAS není – ponechat ji jde jen beze změny." } elseif ($upd) { "Pro variantu $($iv.Label) je na NAS novější verze $curNum – při ponechání se aktualizuje." } else { "Varianta $($iv.Label) je v aktuální verzi ($curNum) – aktualizace není potřeba." }))
+    $btn = @(, @('switch', "Přejít na $($short[$sv.Id]) ($($sv.Label))", 'Primary'))
+    $btn += , @('keep', $(if ($upd) { "Ponechat $($short[$iv.Id]) a aktualizovat" } else { "Ponechat $($short[$iv.Id])" }), 'Btn')
+    $a = Show-IpBkConfirm -Title "TeamViewer: přejít na variantu $($sv.Label)?" -Lines $lines -Buttons $btn -Icon 'info' -Owner $script:S.Win -WindowTitle $Item.Name -CancelText 'Nic neměnit' -Width 780
+    if ($a -eq 'switch') { return $true }
+    if ($a -eq 'keep' -and $cur) { $script:S.Ver[$Item.Id] = $cur.Version }
+    return $false
 }
 function New-IpSelRow { param($Item)
     $plan = Get-IpPlan $Item
@@ -1871,9 +1898,9 @@ function Select-IpFolder { param([string] $Start, [string] $Text)
 
 function Show-IpBkConfirm {
     # Buttons: @( @(hodnota, text, 'Primary'|'Btn'|'Danger'), ... ). Vrací hodnotu tlačítka, nebo $null (Zpět / Esc).
-    param([string] $Title, [string[]] $Lines, [object[]] $Buttons, [string] $Icon = 'warn', $Owner = $script:S.B.Win, [string] $WindowTitle = 'Záloha uživatele')
+    param([string] $Title, [string[]] $Lines, [object[]] $Buttons, [string] $Icon = 'warn', $Owner = $script:S.B.Win, [string] $WindowTitle = 'Záloha uživatele', [string] $CancelText = 'Zpět', [double] $Width = 640)
     $w = New-Object Windows.Window
-    $w.Title = $WindowTitle; $w.Owner = $Owner; $w.WindowStartupLocation = 'CenterOwner'; $w.SizeToContent = 'Height'; $w.Width = 640; $w.ResizeMode = 'NoResize'
+    $w.Title = $WindowTitle; $w.Owner = $Owner; $w.WindowStartupLocation = 'CenterOwner'; $w.SizeToContent = 'Height'; $w.Width = $Width; $w.ResizeMode = 'NoResize'
     $w.FontFamily = 'Segoe UI'; $w.FontSize = 13.5; $w.Background = Get-IpBrush $script:Col.Surface
     $p = New-IpPanel -Margin '22,20,22,20'
     $h = New-IpPanel 'Horizontal'; [void]$h.Children.Add((New-IpStateIcon $Icon 24)); [void]$h.Children.Add((New-IpText $Title 17 'Bold' -Wrap -Margin '10,0,0,0')); [void]$p.Children.Add($h)
@@ -1888,7 +1915,7 @@ function Show-IpBkConfirm {
         $bt.Add_Click({ param($s, $e) $win = [Windows.Window]::GetWindow($s); $win.Tag = $s.Tag; $win.DialogResult = $true })
         [void]$acts.Children.Add($bt)
     }
-    $no = New-IpButton 'Zpět' 'Btn' $null; $no.IsCancel = $true; [void]$acts.Children.Add($no); [void]$p.Children.Add($acts)
+    $no = New-IpButton $CancelText 'Btn' $null; $no.IsCancel = $true; [void]$acts.Children.Add($no); [void]$p.Children.Add($acts)
     $w.Content = $p
     if (-not [bool]$w.ShowDialog()) { return $null }
     return $w.Tag
